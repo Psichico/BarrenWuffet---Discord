@@ -119,7 +119,6 @@ class ClaudeFilter(Filter):
         if not items_to_filter:
             return items
 
-        import os
         disable_filtering = os.environ.get("DISABLE_FILTERING", "").lower() in ("true", "1", "yes")
 
         profile = self.llm.interest_profile
@@ -235,7 +234,6 @@ class ClaudeFilter(Filter):
             if obj is None:
                 logger.warning("No filter result for index %d (%s) — dropping",
                                i, item.headline)
-                import os
                 disable_filtering = os.environ.get("DISABLE_FILTERING", "").lower() in ("true", "1", "yes")
                 item.keep = True if disable_filtering else False
                 item.reason = "filter_parse_error"
@@ -244,7 +242,6 @@ class ClaudeFilter(Filter):
             self._apply(item, obj)
 
     def _apply(self, item: NewsItem, obj: dict) -> None:
-        import os
         disable_filtering = os.environ.get("DISABLE_FILTERING", "").lower() in ("true", "1", "yes")
 
         keep_val = bool(obj.get("keep", False))
@@ -333,7 +330,6 @@ class ClaudeFilter(Filter):
 
     @staticmethod
     def _fail_batch(batch: list[NewsItem], reason: str) -> None:
-        import os
         disable_filtering = os.environ.get("DISABLE_FILTERING", "").lower() in ("true", "1", "yes")
         for item in batch:
             item.keep = True if disable_filtering else False

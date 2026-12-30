@@ -255,3 +255,20 @@ def test_gemini_bad_json_falls_back_to_openrouter():
     assert items[0].keep is True
     assert len(gemini.chat.completions.calls) == 1
     assert len(openrouter.chat.completions.calls) == 1
+
+
+def test_gemini_env_path_without_injected_clients(monkeypatch):
+    # Regression test: production path where neither client is pre-injected
+    # reads os.environ['GEMINI_API_KEY'] inside _process_batch.
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    cfg = _cfg()
+    cfg.gemini_model = "gemini-helium"
+    gemini = _FakeClient(_OK_RESP)
+    f = ClaudeFilter(cfg)
+    monkeypatch.setattr(f, "_get_gemini_client", lambda: gemini)
+
+    items = f.process(_items())
+
+    assert items[0].keep is True
+    assert len(gemini.chat.completions.calls) == 1
+    assert gemini.chat.completions.calls[0]["model"] == "gemini-helium"
