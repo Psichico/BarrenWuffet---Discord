@@ -21,11 +21,13 @@ load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 load_dotenv() # Load root .env for discord token if needed
 
 TOKEN = os.getenv("DISCORD_BOT_TOKEN")
-# LLM calls go through OpenRouter (OpenAI-compatible API).
+# Primary LLM: Google AI Studio (Gemini OpenAI-compatible API).
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-4-neon").strip() or "gemini-4-neon"
+# Fallback LLM: OpenRouter (OpenAI-compatible API).
 OPENROUTER_API_KEY = os.getenv("OR_JuniorResearcherAPI")
-# Blank ⇒ "openrouter/auto" (OpenRouter routes); pin a slug or "@preset/<name>"
-# to choose the model on OpenRouter's side.
-OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "openrouter/auto")
+# Fallback model on OpenRouter (slug, alias, or "@preset/<name>").
+OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "~deepseek/deepseek-pro-latest").strip() or "~deepseek/deepseek-pro-latest"
 # low|medium|high|minimal for reasoning models; "" / unset ⇒ don't send it.
 REASONING_EFFORT = os.getenv("OPENROUTER_REASONING_EFFORT", "").strip().lower()
 REPORT_CACHE_DAYS = float(os.getenv("REPORT_CACHE_DAYS", "3"))
@@ -35,8 +37,12 @@ intents = discord.Intents.default()
 intents.message_content = True
 bot = commands.Bot(command_prefix="!", intents=intents)
 
-# Single LLM client — OpenRouter. Fall back to a placeholder key so import never
-# crashes; the `!research` handler checks OPENROUTER_API_KEY and errors cleanly.
+# Primary (Gemini) and fallback (OpenRouter) LLM clients. Fall back to a
+# placeholder key so import never crashes; `!research` checks keys cleanly.
+gemini_client = AsyncOpenAI(
+    base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+    api_key=GEMINI_API_KEY or "not-set",
+)
 ai_client = AsyncOpenAI(
     base_url="https://openrouter.ai/api/v1",
     api_key=OPENROUTER_API_KEY or "not-set",
@@ -45,7 +51,10 @@ ai_client = AsyncOpenAI(
 @bot.event
 async def on_ready():
     print(f'Logged in as {bot.user.name}')
-    print(f'Using OpenRouter ({OPENROUTER_MODEL}) for research generation.')
+    if GEMINI_API_KEY:
+        print(f'Primary LLM: Google AI Studio ({GEMINI_MODEL}); Fallback: OpenRouter ({OPENROUTER_MODEL}).')
+    else:
+        print(f'Primary LLM: OpenRouter ({OPENROUTER_MODEL}) (GEMINI_API_KEY not set).')
 
 def _report_filename(ticker: str) -> str:
     return f"{ticker}_Research_Report.pdf"
@@ -109,24 +118,49 @@ async def research(ctx, ticker: str):
         prompt = prompt_template.replace("{TICKER}", ticker)
         prompt = prompt.replace("{FINVIZ_DATA}", db_data)
 
-        # Call the LLM via OpenRouter
-        if not OPENROUTER_API_KEY:
-            await ctx.send("❌ Error: OR_JuniorResearcherAPI is not set.")
+        # Call the LLM: Gemini primary -> OpenRouter automatic fallback.
+        if not GEMINI_API_KEY and not OPENROUTER_API_KEY:
+            await ctx.send("❌ Error: neither GEMINI_API_KEY nor OR_JuniorResearcherAPI is set.")
             return
-        create_kwargs = dict(
-            model=OPENROUTER_MODEL,
-            messages=[
-                {"role": "system", "content": "You are a professional equity research analyst."},
-                {"role": "user", "content": prompt}
-            ],
-            temperature=0.3,
-            # Counts reasoning + visible tokens; give reasoning models room so the
-            # report isn't cut off mid-section.
-            max_tokens=int(os.getenv("OPENROUTER_MAX_TOKENS", "8000")),
-        )
-        if REASONING_EFFORT:
-            create_kwargs["extra_body"] = {"reasoning": {"effort": REASONING_EFFORT}}
-        response = await ai_client.chat.completions.create(**create_kwargs)
+
+        max_tokens = int(os.getenv("OPENROUTER_MAX_TOKENS", "8000"))
+        messages = [
+            {"role": "system", "content": "You are a professional equity research analyst."},
+            {"role": "user", "content": prompt},
+        ]
+        response = None
+        if GEMINI_API_KEY and GEMINI_MODEL:
+            try:
+                g_kwargs = dict(
+                    model=GEMINI_MODEL,
+                    messages=messages,
+                    temperature=0.3,
+                    max_tokens=max_tokens,
+                )
+                if REASONING_EFFORT:
+                    g_kwargs["reasoning_effort"] = REASONING_EFFORT
+                response = await gemini_client.chat.completions.create(**g_kwargs)
+                if not (response.choices and response.choices[0].message.content):
+                    raise ValueError("empty response from Gemini")
+            except Exception as g_err:
+                print(f"Gemini ({GEMINI_MODEL}) failed for {ticker}: {g_err} — falling back to OpenRouter")
+                response = None
+                if not OPENROUTER_API_KEY:
+                    raise
+
+        if response is None:
+            create_kwargs = dict(
+                model=OPENROUTER_MODEL,
+                messages=messages,
+                temperature=0.3,
+                # Counts reasoning + visible tokens; give reasoning models room so the
+                # report isn't cut off mid-section.
+                max_tokens=max_tokens,
+            )
+            if REASONING_EFFORT:
+                create_kwargs["extra_body"] = {"reasoning": {"effort": REASONING_EFFORT}}
+            response = await ai_client.chat.completions.create(**create_kwargs)
+
         choice = response.choices[0]
         llm_output = choice.message.content
         if getattr(choice, "finish_reason", "") == "length":

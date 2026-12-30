@@ -1,0 +1,29 @@
+FROM python:3.11-slim
+
+WORKDIR /app
+
+# git is needed to install the private stockdb package from GitHub.
+RUN apt-get update && apt-get install -y --no-install-recommends git \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install base Python deps first for layer caching.
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Install JuniorResearcher deps (including private stockdb repo) without
+# leaving GITHUB_TOKEN behind in ~/.gitconfig.
+ARG GITHUB_TOKEN
+COPY scripts/JuniorResearcher/requirements.txt ./scripts/JuniorResearcher/requirements.txt
+RUN if [ -n "$GITHUB_TOKEN" ]; then \
+        git config --global url."https://${GITHUB_TOKEN}@github.com/".insteadOf "https://github.com/"; \
+    fi \
+    && pip install --no-cache-dir -r scripts/JuniorResearcher/requirements.txt \
+    && rm -f /root/.gitconfig
+
+# Install Chromium and its OS dependencies for Playwright PDF generation (works on ARM64 & x86_64).
+RUN playwright install --with-deps chromium
+
+COPY . .
+
+# Background Discord bot — no port to expose.
+CMD ["python", "scripts/JuniorResearcher/researcher_bot.py"]

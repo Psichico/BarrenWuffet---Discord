@@ -1,0 +1,39 @@
+services:
+  news-bot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: news-bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DEDUPE_PATH: /var/data/seen.db
+    volumes:
+      - news-bot-data:/var/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  junior-researcher-bot:
+    build:
+      context: .
+      dockerfile: Dockerfile.researcher
+      args:
+        GITHUB_TOKEN: ${GITHUB_TOKEN}
+    container_name: junior-researcher-bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - ./output:/app/output
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  news-bot-data:

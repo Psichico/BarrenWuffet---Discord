@@ -17,12 +17,16 @@ from dotenv import load_dotenv
 
 @dataclass
 class LLMConfig:
+    # Primary: Google AI Studio (Gemini OpenAI-compatible API, key = GEMINI_API_KEY).
+    # Blank ⇒ skip Gemini and go straight to OpenRouter.
+    gemini_model: str = ""
+    # Fallback (or primary when GEMINI_API_KEY/gemini_model is unset): OpenRouter.
     # Blank ⇒ "openrouter/auto" (OpenRouter picks the model). Pin a slug in
     # config.yaml (e.g. "anthropic/claude-sonnet-4.5") or use an OpenRouter
     # preset ("@preset/<name>") to choose the model on OpenRouter's side.
     model: str = ""
     max_tokens: int = 4000
-    reasoning_effort: str = ""  # low|medium|high|minimal; "" ⇒ don't send to OpenRouter
+    reasoning_effort: str = ""  # low|medium|high|minimal; "" ⇒ don't send it
     batch_size: int = 20
     rewrite: bool = True
     interest_profile: str = ""
@@ -48,6 +52,7 @@ class Settings:
 
     # Secrets pulled from env (present here for convenience; components read env
     # directly where the plan requires it).
+    gemini_api_key: str = ""
     openrouter_api_key: str = ""
     finviz_auth_token: str = ""
 
@@ -60,6 +65,7 @@ def load_settings(config_path: str = "config.yaml") -> Settings:
 
     llm_raw = raw.get("llm", {}) or {}
     llm = LLMConfig(
+        gemini_model=str(llm_raw.get("gemini_model", "") or ""),
         model=llm_raw.get("model", ""),
         max_tokens=int(llm_raw.get("max_tokens", 4000)),
         reasoning_effort=str(llm_raw.get("reasoning_effort", "") or ""),
@@ -85,6 +91,7 @@ def load_settings(config_path: str = "config.yaml") -> Settings:
         sources=raw.get("sources", {}) or {},
         sinks=raw.get("sinks", {}) or {},
         warm_start=bool(raw.get("warm_start", True)),
+        gemini_api_key=os.environ.get("GEMINI_API_KEY", ""),
         openrouter_api_key=os.environ.get("OR_NewsFilterAPI", ""),
         finviz_auth_token=os.environ.get("FINVIZ_AUTH_TOKEN", ""),
     )

@@ -21,8 +21,10 @@ services:
         sync: false
       - key: DISCORD_URGENT_WEBHOOK_URL
         sync: false            # v1.1 — optional until you add the urgent channel
+      - key: GEMINI_API_KEY
+        sync: false            # Primary LLM key (Google AI Studio) for news filter + cadbury recap
       - key: OR_NewsFilterAPI
-        sync: false            # OpenRouter key for the news filter
+        sync: false            # Fallback OpenRouter key for the news filter
       - key: DEDUPE_PATH
         value: /var/data/seen.db
       - key: WATCHLIST_ONLY
@@ -55,9 +57,13 @@ services:
         value: "0"
       - key: GITHUB_TOKEN
         sync: false            # set in dashboard — PAT with read access to HirkshireBathaway---Database
+      - key: GEMINI_API_KEY
+        sync: false            # Primary LLM key (Google AI Studio) for !research report generation
+      - key: GEMINI_MODEL
+        value: gemini-4-neon   # Primary Gemini model for !research
       - key: OR_JuniorResearcherAPI
-        sync: false            # OpenRouter key for !research report generation
+        sync: false            # Fallback OpenRouter key for !research report generation
       - key: OPENROUTER_MODEL
-        sync: false            # optional; blank ⇒ openrouter/auto (or pin a slug / @preset/<name>)
+        value: "~deepseek/deepseek-pro-latest"  # Fallback OpenRouter model for !research
       - key: REPORT_CACHE_DAYS
         value: "3"             # !research skips regenerating if a PDF for the ticker was already posted within this window

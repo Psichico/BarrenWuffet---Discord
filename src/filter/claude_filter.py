@@ -20,7 +20,11 @@ from src.models import NewsItem
 
 logger = logging.getLogger(__name__)
 
-# OpenRouter's OpenAI-compatible endpoint. The API key comes from OR_NewsFilterAPI.
+# Primary: Google AI Studio (OpenAI-compatible endpoint). Key = GEMINI_API_KEY.
+_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
+_GEMINI_API_KEY_ENV_VAR = "GEMINI_API_KEY"
+
+# Fallback: OpenRouter's OpenAI-compatible endpoint. Key = OR_NewsFilterAPI.
 _OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 _API_KEY_ENV_VAR = "OR_NewsFilterAPI"
 # Used when no model is pinned in config — lets OpenRouter route the request.
@@ -68,14 +72,29 @@ no prose, no markdown fences. One object per input item:
 
 
 class ClaudeFilter(Filter):
-    def __init__(self, llm: LLMConfig, client=None):
-        """``client`` is an OpenAI-compatible client pointed at OpenRouter. It is
-        injected so tests can pass a mock; in production it is built lazily on
-        first use from the ``OR_NewsFilterAPI`` env var. Kept optional/lazy so the
-        rest of the system imports cleanly before the API key/SDK is wired in.
+    def __init__(self, llm: LLMConfig, client=None, gemini_client=None):
+        """``gemini_client`` is the primary OpenAI-compatible client pointed at
+        Google AI Studio; ``client`` is the OpenRouter fallback client. Both are
+        injectable for tests and built lazily in production from
+        ``GEMINI_API_KEY`` and ``OR_NewsFilterAPI``. When only ``client`` is
+        injected (existing unit tests), calls go straight to ``client``.
         """
         self.llm = llm
         self._client = client
+        self._gemini_client = gemini_client
+
+    def _get_gemini_client(self):
+        if self._gemini_client is None:
+            api_key = os.environ.get(_GEMINI_API_KEY_ENV_VAR)
+            if not api_key:
+                return None
+            from openai import OpenAI
+
+            self._gemini_client = OpenAI(
+                base_url=_GEMINI_BASE_URL,
+                api_key=api_key,
+            )
+        return self._gemini_client
 
     def _get_client(self):
         if self._client is None:
@@ -121,11 +140,10 @@ class ClaudeFilter(Filter):
 
     # --- internals --------------------------------------------------------
 
-    def _process_batch(self, batch: list[NewsItem], system_prompt: str) -> None:
-        user_message = self._build_user_message(batch)
-
+    def _call_provider(self, client, model: str, system_prompt: str,
+                       user_message: str, provider: str) -> Optional[list]:
         create_kwargs = dict(
-            model=self.llm.model or _DEFAULT_MODEL,
+            model=model,
             max_tokens=self.llm.max_tokens,
             messages=[
                 {"role": "system", "content": system_prompt},
@@ -134,23 +152,74 @@ class ClaudeFilter(Filter):
         )
         effort = (getattr(self.llm, "reasoning_effort", "") or "").strip().lower()
         if effort:
-            # OpenRouter's unified reasoning knob; ignored by non-reasoning models.
-            create_kwargs["extra_body"] = {"reasoning": {"effort": effort}}
+            if provider == "gemini":
+                # Gemini's OpenAI-compatible layer takes top-level reasoning_effort.
+                create_kwargs["reasoning_effort"] = effort
+            else:
+                # OpenRouter's unified reasoning knob; ignored by non-reasoning models.
+                create_kwargs["extra_body"] = {"reasoning": {"effort": effort}}
 
-        try:
-            response = self._get_client().chat.completions.create(**create_kwargs)
-            if self._finish_reason(response) == "length":
-                logger.error(
-                    "News filter response truncated at max_tokens (%d) — batch "
-                    "will fail closed. Raise llm.max_tokens or lower "
-                    "reasoning_effort.", self.llm.max_tokens)
-            text = self._extract_text(response)
-            parsed = self._parse_json(text)
-        except Exception as e:  # never crash the loop on API/parse failure
-            logger.error("News filter call failed: %s — defaulting batch to "
-                         "keep=False", e)
-            self._fail_batch(batch, "filter_parse_error")
-            return
+        response = client.chat.completions.create(**create_kwargs)
+        if self._finish_reason(response) == "length":
+            logger.error(
+                "News filter (%s) response truncated at max_tokens (%d) — "
+                "raise llm.max_tokens or lower reasoning_effort.",
+                provider, self.llm.max_tokens)
+        text = self._extract_text(response)
+        return self._parse_json(text)
+
+    def _process_batch(self, batch: list[NewsItem], system_prompt: str) -> None:
+        user_message = self._build_user_message(batch)
+        parsed = None
+
+        # Try Gemini primary when configured (unless a test injected only `client`).
+        gemini_model = (getattr(self.llm, "gemini_model", "") or "").strip()
+        use_gemini = (
+            self._gemini_client is not None
+            or (self._client is None and bool(gemini_model) and bool(os.environ.get(_GEMINI_API_KEY_ENV_VAR)))
+        )
+        if use_gemini and gemini_model:
+            g_client = self._get_gemini_client()
+            if g_client is not None:
+                try:
+                    parsed = self._call_provider(
+                        g_client, gemini_model, system_prompt, user_message, "gemini"
+                    )
+                    if parsed is None:
+                        logger.warning(
+                            "News filter Gemini (%s) returned invalid/empty JSON — "
+                            "falling back to OpenRouter", gemini_model
+                        )
+                except Exception as e:
+                    logger.warning(
+                        "News filter Gemini (%s) failed (%s) — falling back to OpenRouter",
+                        gemini_model, e
+                    )
+
+        # Fallback to OpenRouter (or primary when Gemini is not configured/injected).
+        if parsed is None:
+            has_openrouter = (
+                self._client is not None
+                or bool(os.environ.get(_API_KEY_ENV_VAR))
+            )
+            if not has_openrouter and use_gemini:
+                logger.error("News filter OpenRouter fallback unavailable (%s not set) — "
+                             "defaulting batch to keep=False", _API_KEY_ENV_VAR)
+                self._fail_batch(batch, "filter_parse_error")
+                return
+            try:
+                parsed = self._call_provider(
+                    self._get_client(),
+                    self.llm.model or _DEFAULT_MODEL,
+                    system_prompt,
+                    user_message,
+                    "openrouter",
+                )
+            except Exception as e:  # never crash the loop on API/parse failure
+                logger.error("News filter call failed: %s — defaulting batch to "
+                             "keep=False", e)
+                self._fail_batch(batch, "filter_parse_error")
+                return
 
         if parsed is None:
             self._fail_batch(batch, "filter_parse_error")

@@ -156,3 +156,51 @@ def test_compose_many_items_no_crash():
             for i in range(30)]
     out = compose(_cfg(), many, WHEN, client=_FakeClient("OK"))
     assert out == "OK"
+
+
+def test_compose_gemini_primary_used_first():
+    gemini = _FakeClient("GEMINI RECAP")
+    openrouter = _FakeClient("OR RECAP")
+    out = compose(
+        _cfg(gemini_model="gemini-helium", reasoning_effort="low"),
+        _items(),
+        WHEN,
+        client=openrouter,
+        gemini_client=gemini,
+    )
+    assert out == "GEMINI RECAP"
+    assert len(gemini.chat.completions.calls) == 1
+    assert gemini.chat.completions.calls[0]["model"] == "gemini-helium"
+    assert gemini.chat.completions.calls[0]["reasoning_effort"] == "low"
+    assert "extra_body" not in gemini.chat.completions.calls[0]
+    assert len(openrouter.chat.completions.calls) == 0
+
+
+def test_compose_gemini_error_falls_back_to_openrouter():
+    openrouter = _FakeClient("OR FALLBACK RECAP")
+    out = compose(
+        _cfg(gemini_model="gemini-helium", model="", reasoning_effort="low"),
+        _items(),
+        WHEN,
+        client=openrouter,
+        gemini_client=_BoomClient(),
+    )
+    assert out == "OR FALLBACK RECAP"
+    assert len(openrouter.chat.completions.calls) == 1
+    assert openrouter.chat.completions.calls[0]["model"] == "openrouter/auto"
+    assert openrouter.chat.completions.calls[0]["extra_body"] == {"reasoning": {"effort": "low"}}
+
+
+def test_compose_gemini_truncated_falls_back_to_openrouter():
+    gemini = _FakeClient("CUT OFF...", finish_reason="length")
+    openrouter = _FakeClient("FULL OR RECAP")
+    out = compose(
+        _cfg(gemini_model="gemini-helium"),
+        _items(),
+        WHEN,
+        client=openrouter,
+        gemini_client=gemini,
+    )
+    assert out == "FULL OR RECAP"
+    assert len(gemini.chat.completions.calls) == 1
+    assert len(openrouter.chat.completions.calls) == 1

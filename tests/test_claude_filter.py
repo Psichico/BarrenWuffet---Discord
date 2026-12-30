@@ -205,3 +205,53 @@ def test_truncated_response_fails_closed_without_crashing(caplog):
     client = _FakeClient('[{"index": 0, "keep": true, "urgency": "hi', finish_reason="length")
     items = ClaudeFilter(_cfg(), client=client).process(_items())
     assert all(it.keep is False for it in items)
+
+
+def test_gemini_primary_used_first_and_skips_openrouter():
+    cfg = _cfg()
+    cfg.gemini_model = "gemini-helium"
+    cfg.reasoning_effort = "minimal"
+    gemini = _FakeClient(_OK_RESP)
+    openrouter = _FakeClient("should not be called")
+
+    items = ClaudeFilter(cfg, client=openrouter, gemini_client=gemini).process(_items())
+
+    assert items[0].keep is True
+    assert len(gemini.chat.completions.calls) == 1
+    assert gemini.chat.completions.calls[0]["model"] == "gemini-helium"
+    assert gemini.chat.completions.calls[0]["reasoning_effort"] == "minimal"
+    assert "extra_body" not in gemini.chat.completions.calls[0]
+    assert len(openrouter.chat.completions.calls) == 0
+
+
+def test_gemini_error_falls_back_to_openrouter():
+    class _BoomCompletions:
+        @staticmethod
+        def create(**kwargs):
+            raise RuntimeError("gemini 429")
+
+    gemini = type("_Boom", (), {"chat": type("_Chat", (), {"completions": _BoomCompletions()})()})()
+    openrouter = _FakeClient(_OK_RESP)
+    cfg = _cfg()
+    cfg.gemini_model = "gemini-helium"
+    cfg.reasoning_effort = "minimal"
+
+    items = ClaudeFilter(cfg, client=openrouter, gemini_client=gemini).process(_items())
+
+    assert items[0].keep is True
+    assert len(openrouter.chat.completions.calls) == 1
+    assert openrouter.chat.completions.calls[0]["model"] == "openrouter/auto"
+    assert openrouter.chat.completions.calls[0]["extra_body"] == {"reasoning": {"effort": "minimal"}}
+
+
+def test_gemini_bad_json_falls_back_to_openrouter():
+    gemini = _FakeClient("not valid json")
+    openrouter = _FakeClient(_OK_RESP)
+    cfg = _cfg()
+    cfg.gemini_model = "gemini-helium"
+
+    items = ClaudeFilter(cfg, client=openrouter, gemini_client=gemini).process(_items())
+
+    assert items[0].keep is True
+    assert len(gemini.chat.completions.calls) == 1
+    assert len(openrouter.chat.completions.calls) == 1

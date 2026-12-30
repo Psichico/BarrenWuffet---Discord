@@ -53,9 +53,10 @@ class CadburyConfig:
     timezone: str = "America/New_York"
     send_hour: int = 16
     send_minute: int = 30
-    model: str = ""               # blank ⇒ "openrouter/auto" (see composer.py)
+    gemini_model: str = ""        # primary via Google AI Studio (GEMINI_API_KEY); blank ⇒ skip Gemini
+    model: str = ""               # fallback via OpenRouter (OR_CadburySummaryAPI); blank ⇒ "openrouter/auto"
     max_tokens: int = 16000       # reasoning + visible tokens; give reasoning models headroom
-    reasoning_effort: str = "low" # low|medium|high|minimal; "" ⇒ don't send it to OpenRouter
+    reasoning_effort: str = "low" # low|medium|high|minimal; "" ⇒ don't send it
     max_items: int = 12           # numbered points the model should output
     digest_max_items: int = 40    # day's items actually fed to the model / fallback
     recipients: list[str] = field(default_factory=list)
@@ -95,6 +96,7 @@ def load_cadbury_config(config_path: str = "config.yaml") -> Optional[CadburyCon
         timezone=str(block.get("timezone", "America/New_York")),
         send_hour=int(block.get("send_hour", 16)),
         send_minute=int(block.get("send_minute", 30)),
+        gemini_model=str(block.get("gemini_model", "") or ""),
         model=str(block.get("model", "")),
         max_tokens=int(block.get("max_tokens", 16000)),
         reasoning_effort=str(block.get("reasoning_effort", "low") or ""),
