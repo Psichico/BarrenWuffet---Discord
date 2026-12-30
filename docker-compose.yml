@@ -29,6 +29,9 @@ services:
       - .env
     volumes:
       - ./output:/app/output
+    networks:
+      - default
+      - stockdb-net
     logging:
       driver: json-file
       options:
@@ -37,3 +40,7 @@ services:
 
 volumes:
   news-bot-data:
+
+networks:
+  stockdb-net:
+    external: true

@@ -94,26 +94,30 @@ dashboard. It plugs into the core through two generic `Orchestrator` hooks and
 touches nothing else; `scripts/cadbury_bot/README.md` has the details and a
 removal checklist. Smoke test: `python -m scripts.cadbury_bot --force`.
 
-## Deployment (Render Background Worker)
+## Deployment (Google Cloud Platform — Always Free)
 
-Deploy as a **Background Worker**, not a Web Service — there is no HTTP port.
+> **Migrated off Render.com:** Both `news-bot` (including `cadbury_bot`) and
+> `junior-researcher-bot` now run on a **Google Cloud Always Free `e2-micro` VM**
+> (`us-central1`) using Docker Compose (`docker-compose.yml` + `Dockerfile` +
+> `Dockerfile.researcher`), with **Google AI Studio (`GEMINI_API_KEY`)** as the
+> primary LLM and **OpenRouter (`~deepseek/deepseek-pro-latest`)** as automatic
+> fallback.
 
-1. Push the repo to GitHub.
-2. Render Dashboard → New → Blueprint → point at the repo (reads `render.yaml`).
-3. Set the secret env vars in the dashboard (OpenRouter key(s), Finviz token, one
-   or both Discord webhooks).
-4. Deploy and watch the logs for the first successful poll.
+- **Full setup & migration guide:** see [`DEPLOY_GCP.md`](DEPLOY_GCP.md).
+- **Persistence:** `docker-compose.yml` mounts a named Docker volume
+  (`news-bot-data:/var/data`) and sets `DEDUPE_PATH=/var/data/seen.db` so the
+  dedupe store survives restarts and rebuilds. `warm_start: true` provides a
+  secondary safety net if the DB is ever empty.
+- **Database network:** `junior-researcher-bot` attaches to the external
+  `stockdb-net` Docker network to talk to the separate `~/stockdb` Postgres 18
+  stack on the same VM.
+- **Day-2 deploy on the VM:**
+  ```bash
+  cd ~/barrenwuffet && git pull && docker compose up -d --build
+  ```
 
-**Persistence:** `render.yaml` attaches a 1 GB persistent disk at `/var/data` and
-sets `DEDUPE_PATH=/var/data/seen.db` so the dedupe store survives restarts and
-old news is not re-alerted. As a secondary safety net, `warm_start: true` marks
-current items as seen on first boot with an empty store — so even without a disk,
-a restart won't dump the backlog to Discord.
-
-**Cost:** Render's free tier does not keep workers alive 24/7 — use the **Starter
-worker (~$7/mo)**. LLM spend depends on the model OpenRouter routes to at 5-min
-polling — watch the per-key usage on the OpenRouter dashboard. Finviz Elite is
-already owned.
+*(Legacy `render.yaml` is kept in the repo for reference only; Render.com workers
+are no longer used.)*
 
 ## Notes on the Finviz integration
 
