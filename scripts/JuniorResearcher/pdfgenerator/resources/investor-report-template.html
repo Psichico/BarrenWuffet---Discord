@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <!--
   ============================================================================
-  MINIMAL-CREATIVE INVESTOR REPORT  ·  REUSABLE TEMPLATE (Refactored)
+  BARRENWUFFET RESEARCH  ·  INSTITUTIONAL EQUITY RESEARCH TEMPLATE
   ============================================================================
 -->
 <html lang="en">
@@ -26,164 +26,599 @@
   }
 
   :root {
-    --ink: #0A0A0A;
-    --paper: #FFFFFF;
-    --accent: #B22222;
-    --accent-deep: #7F1414;
-    --muted: #6B6B6B;
-    --gridline: #E6E6E6;
-    --hair: #0A0A0A;
-    --sans: "Archivo", "Liberation Sans", Arial, sans-serif;
+    --ink: #111827;
+    --body: #26303D;
+    --muted: #64748B;
+    --navy: #0F2942;
+    --navy-soft: #EBF1F6;
+    --surface: #F8FAFC;
+    --border: #E2E8F0;
+    --border-strong: #CBD5E1;
+    --buy: #157347;
+    --buy-soft: #ECFDF3;
+    --hold: #92400E;
+    --hold-soft: #FFFBEB;
+    --sell: #B42318;
+    --sell-soft: #FEF3F2;
+    --sans: "Archivo", "Liberation Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
     --mono: "Space Mono", "Liberation Mono", monospace;
   }
 
   * { box-sizing: border-box; }
-  
+
   @page {
     size: 8.5in 11in;
-    margin: 1in;
+    margin: 0.85in 0.78in 0.82in 0.78in;
+
+    @top-left {
+      content: "BARRENWUFFET RESEARCH";
+      font-family: "Space Mono", monospace;
+      font-size: 7.5pt;
+      letter-spacing: 0.06em;
+      color: #64748B;
+      border-bottom: 0.6pt solid #E2E8F0;
+      padding-bottom: 6pt;
+      margin-bottom: 14pt;
+      vertical-align: bottom;
+    }
+    @top-right {
+      content: "{{RUNNING_HEADER_RIGHT}}";
+      font-family: "Space Mono", monospace;
+      font-size: 7.5pt;
+      letter-spacing: 0.04em;
+      color: #64748B;
+      border-bottom: 0.6pt solid #E2E8F0;
+      padding-bottom: 6pt;
+      margin-bottom: 14pt;
+      vertical-align: bottom;
+    }
+    @bottom-left {
+      content: "CONFIDENTIAL  ·  FOR INFORMATIONAL PURPOSES ONLY";
+      font-family: "Space Mono", monospace;
+      font-size: 7pt;
+      letter-spacing: 0.04em;
+      color: #94A3B8;
+      border-top: 0.6pt solid #E2E8F0;
+      padding-top: 6pt;
+      vertical-align: top;
+    }
+    @bottom-right {
+      content: "Page " counter(page) " of " counter(pages);
+      font-family: "Space Mono", monospace;
+      font-size: 7.5pt;
+      color: #64748B;
+      border-top: 0.6pt solid #E2E8F0;
+      padding-top: 6pt;
+      vertical-align: top;
+    }
   }
-  
-  html, body { margin: 0; padding: 0; }
+
+  @page :first {
+    margin: 0.78in;
+    @top-left { content: none; border: none; }
+    @top-right { content: none; border: none; }
+    @bottom-left { content: none; border: none; }
+    @bottom-right { content: none; border: none; }
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+  }
+
   body {
-    color: var(--ink);
-    background: var(--paper);
-    font-family: var(--mono);
-    font-size: 10pt;
-    line-height: 1.55;
+    color: var(--body);
+    background: #FFFFFF;
+    font-family: var(--sans);
+    font-size: 9.6pt;
+    line-height: 1.54;
+    font-variant-numeric: tabular-nums;
     -webkit-font-smoothing: antialiased;
   }
 
+  /* ============================ COVER PAGE ============================ */
   .cover-page {
     position: relative;
-    height: 8in; /* Less than 11in to account for margins */
+    height: 9.42in;
+    display: flex;
+    flex-direction: column;
     page-break-after: always;
+    break-after: page;
   }
 
-  .content-section {
-    page-break-inside: avoid;
-    margin-bottom: 30pt;
+  .cover-accent-bar {
+    height: 4pt;
+    width: 100%;
+    background: var(--navy);
+    margin-bottom: 22pt;
   }
 
-  /* ---------- shared atoms ---------- */
+  .cover-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+  }
+
   .wordmark {
     font-family: var(--sans);
     font-weight: 800;
     text-transform: uppercase;
     font-size: 13pt;
-    line-height: 1.04;
-    letter-spacing: 0.02em;
+    line-height: 1.08;
+    letter-spacing: 0.03em;
+    color: var(--navy);
   }
-  .runhead {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
+  .wordmark-sub {
+    font-family: var(--mono);
+    font-size: 7.5pt;
+    font-weight: 400;
+    letter-spacing: 0.08em;
+    color: var(--muted);
+    margin-top: 3pt;
+  }
+
+  .cover-meta {
+    text-align: right;
     font-family: var(--mono);
     font-size: 8pt;
+    line-height: 1.55;
     color: var(--muted);
     letter-spacing: 0.04em;
     text-transform: uppercase;
-    margin-bottom: 15pt;
   }
-  .rule-thick { border: none; border-top: 2.5pt solid var(--ink); margin: 7pt 0 13pt; }
-  .rule-hair  { border: none; border-top: 0.75pt solid var(--hair); margin: 0; }
 
-  .section-title {
-    font-family: var(--sans);
-    font-weight: 700;
-    text-transform: uppercase;
-    font-size: 15pt;
-    letter-spacing: 0.01em;
-    margin: 0;
-    page-break-after: avoid;
+  .cover-hero {
+    margin-top: 76pt;
   }
-  .label {
-    font-family: var(--sans);
-    font-weight: 700;
-    text-transform: uppercase;
-    font-size: 10.5pt;
-    letter-spacing: 0.03em;
-    margin: 12pt 0 6pt;
-  }
-  p { margin: 0 0 9pt; }
-  .muted { color: var(--muted); }
-  .accent { color: var(--accent); }
-  b, strong { font-weight: 700; font-family: var(--sans); }
-  ul { margin: 0 0 9pt 0; padding-left: 15pt; }
-  li { margin-bottom: 6pt; }
 
-  /* ---------- cover ---------- */
-  .cover-top { display: flex; justify-content: space-between; align-items: flex-start; }
-  .cover-meta { text-align: right; font-size: 8.5pt; color: var(--muted); letter-spacing: 0.03em; }
+  .ticker-pill {
+    display: inline-block;
+    font-family: var(--mono);
+    font-size: 9.5pt;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--navy);
+    background: var(--navy-soft);
+    padding: 4pt 10pt;
+    border-radius: 2pt;
+    margin-bottom: 14pt;
+  }
+
   .cover-title {
     font-family: var(--sans);
     font-weight: 800;
-    font-size: 42pt;
-    line-height: 0.98;
-    letter-spacing: -0.015em;
+    font-size: 36pt;
+    line-height: 1.04;
+    letter-spacing: -0.02em;
+    color: var(--ink);
     margin: 0;
   }
+
   .cover-sub {
     font-family: var(--sans);
-    font-weight: 600;
-    font-size: 16pt;
-    margin: 14pt 0 0;
-    letter-spacing: 0.005em;
-  }
-  .ticker-line {
-    font-family: var(--mono);
-    font-size: 11pt;
-    margin-top: 10pt;
+    font-weight: 500;
+    font-size: 14pt;
     color: var(--muted);
-    letter-spacing: 0.06em;
+    margin: 10pt 0 0;
+    letter-spacing: -0.005em;
   }
+
+  /* Rating & Conviction Banner */
+  .rating-card {
+    margin-top: 34pt;
+    display: flex;
+    align-items: stretch;
+    border: 1pt solid var(--border);
+    border-radius: 3pt;
+    overflow: hidden;
+    background: var(--surface);
+  }
+
   .rating-chip {
-    display: inline-block;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    min-width: 118pt;
+    padding: 16pt 20pt;
+    color: #FFFFFF;
+    background: var(--navy);
+    text-align: center;
+  }
+  .rating-chip.buy { background: var(--buy); }
+  .rating-chip.hold { background: var(--hold); }
+  .rating-chip.sell { background: var(--sell); }
+
+  .rating-chip-label {
+    font-family: var(--mono);
+    font-size: 7pt;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    opacity: 0.85;
+    margin-bottom: 4pt;
+  }
+
+  .rating-chip-value {
     font-family: var(--sans);
     font-weight: 800;
+    font-size: 22pt;
+    letter-spacing: 0.05em;
+    line-height: 1;
     text-transform: uppercase;
-    font-size: 20pt;
-    letter-spacing: 0.06em;
-    color: #fff;
-    background: var(--accent);
-    padding: 8pt 20pt 7pt;
   }
-  .rating-chip.buy { background: #1E7B34; }
-  .rating-chip.hold { background: var(--muted); }
-  .rating-chip.sell { background: #B22222; }
+
+  .rating-details {
+    flex: 1;
+    padding: 14pt 18pt;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 5pt;
+  }
+
+  .rating-meta-row {
+    font-family: var(--mono);
+    font-size: 8pt;
+    letter-spacing: 0.03em;
+    color: var(--muted);
+    text-transform: uppercase;
+  }
+  .rating-meta-row strong {
+    color: var(--ink);
+    font-family: var(--sans);
+    font-weight: 700;
+    text-transform: none;
+    font-size: 9pt;
+    letter-spacing: 0;
+  }
+
+  .conviction-note {
+    font-family: var(--sans);
+    font-size: 8.8pt;
+    line-height: 1.45;
+    color: var(--body);
+    margin: 2pt 0 0;
+  }
+
+  /* Key Metrics Strip */
+  .metrics-strip {
+    margin-top: 18pt;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(110pt, 1fr));
+    border: 1pt solid var(--border);
+    border-radius: 3pt;
+    background: #FFFFFF;
+    break-inside: avoid;
+  }
+
+  .metric-cell {
+    padding: 12pt 14pt;
+    border-right: 1pt solid var(--border);
+  }
+  .metric-cell:last-child {
+    border-right: none;
+  }
+
+  .metric-label {
+    font-family: var(--mono);
+    font-size: 7pt;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin-bottom: 4pt;
+  }
+
+  .metric-value {
+    font-family: var(--sans);
+    font-size: 14.5pt;
+    font-weight: 700;
+    color: var(--ink);
+    line-height: 1.15;
+  }
+  .metric-value.positive { color: var(--buy); }
+  .metric-value.negative { color: var(--sell); }
+
+  .metric-sub {
+    font-family: var(--sans);
+    font-size: 7.8pt;
+    color: var(--muted);
+    margin-top: 2pt;
+  }
+
+  /* Cover Report Contents */
+  .cover-toc {
+    margin-top: 24pt;
+    padding: 13pt 16pt;
+    border-left: 3pt solid var(--navy);
+    background: var(--surface);
+  }
+  .cover-toc-label {
+    font-family: var(--mono);
+    font-size: 7.2pt;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    color: var(--navy);
+    margin-bottom: 8pt;
+  }
+  .cover-toc-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 5pt 18pt;
+    font-size: 8.8pt;
+    color: var(--body);
+  }
+  .cover-toc-item {
+    display: flex;
+    align-items: baseline;
+    gap: 7pt;
+  }
+  .cover-toc-num {
+    font-family: var(--mono);
+    font-size: 7.6pt;
+    font-weight: 700;
+    color: var(--navy);
+  }
+
+  .sep {
+    color: var(--border-strong);
+    margin: 0 4pt;
+  }
+
+  .brand-inline {
+    letter-spacing: -0.015em;
+    font-weight: 600;
+    color: var(--body);
+  }
+
+  .cover-footer-wrap {
+    margin-top: auto;
+    padding-top: 16pt;
+  }
+
+  .rule-hair {
+    border: none;
+    border-top: 0.75pt solid var(--border-strong);
+    margin: 0;
+  }
 
   .cover-foot {
     display: flex;
     justify-content: space-between;
-    font-size: 8.5pt;
+    font-size: 8.2pt;
     color: var(--muted);
-    line-height: 1.5;
+    line-height: 1.48;
+    margin-top: 12pt;
   }
-  .cover-foot b { color: var(--ink); }
+  .cover-foot b {
+    display: block;
+    font-family: var(--mono);
+    font-size: 7.2pt;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--ink);
+    margin-bottom: 2pt;
+  }
 
-  /* ---------- two-column case ---------- */
-  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 0 26pt; }
-  
-  .footnote {
-    font-size: 7pt;
-    color: var(--muted);
-    line-height: 1.45;
-    margin-top: 20pt;
+  /* ============================ BODY SECTIONS ============================ */
+  .content-section {
+    margin-bottom: 22pt;
   }
-  
-  /* markdown styling */
-  .markdown-content { margin-bottom: 20pt; }
-  .markdown-content h3 { font-family: var(--sans); font-size: 14pt; font-weight: 700; margin-top: 16pt; margin-bottom: 8pt; border-bottom: 1px solid var(--gridline); padding-bottom: 4pt; page-break-after: avoid; }
-  .markdown-content h4 { font-family: var(--sans); font-size: 11pt; font-weight: 700; margin-top: 12pt; margin-bottom: 4pt; page-break-after: avoid; }
-  .markdown-content p { margin-bottom: 10pt; line-height: 1.6; }
+
+  .section-header {
+    break-after: avoid;
+    page-break-after: avoid;
+    margin-bottom: 11pt;
+  }
+
+  .section-kicker {
+    font-family: var(--mono);
+    font-size: 7.2pt;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin-bottom: 2pt;
+  }
+
+  .section-title {
+    font-family: var(--sans);
+    font-weight: 800;
+    text-transform: uppercase;
+    font-size: 13.5pt;
+    letter-spacing: 0.02em;
+    color: var(--navy);
+    margin: 0;
+    padding-bottom: 6pt;
+    border-bottom: 2pt solid var(--navy);
+  }
+
+  /* Prose & Typography */
+  .markdown-content p {
+    margin: 0 0 8.5pt;
+    line-height: 1.56;
+    orphans: 3;
+    widows: 3;
+  }
+
+  .markdown-content strong,
+  .markdown-content b {
+    font-family: var(--sans);
+    font-weight: 700;
+    color: var(--ink);
+  }
+
+  .markdown-content em {
+    font-style: italic;
+  }
+
+  .markdown-content h3,
+  .markdown-content h4,
+  .subsection-heading {
+    font-family: var(--sans);
+    font-weight: 700;
+    font-size: 10.4pt;
+    color: var(--ink);
+    margin: 13pt 0 5pt;
+    letter-spacing: -0.005em;
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+  .markdown-content > .subsection-heading:first-child,
+  .markdown-content > .topic-block:first-child .subsection-heading {
+    margin-top: 2pt;
+  }
+
+  .topic-block {
+    margin-bottom: 10pt;
+  }
+  .topic-block p:last-child {
+    margin-bottom: 0;
+  }
+
+  /* Clean Lists */
+  .markdown-content ul,
+  .markdown-content ol {
+    margin: 4pt 0 10pt 0;
+    padding-left: 16pt;
+  }
+
+  .markdown-content ul {
+    list-style-type: disc;
+  }
+
+  .markdown-content ul ul {
+    list-style-type: circle;
+    margin-top: 4pt;
+    margin-bottom: 4pt;
+  }
+
+  .markdown-content li {
+    margin-bottom: 5.5pt;
+    padding-left: 2pt;
+    line-height: 1.52;
+    orphans: 2;
+    widows: 2;
+  }
+
+  .markdown-content li::marker {
+    color: var(--navy);
+    font-weight: 700;
+  }
+
+  .markdown-content li > p {
+    margin-bottom: 4pt;
+  }
+  .markdown-content li > p:last-child {
+    margin-bottom: 0;
+  }
+
+  /* Numbered argument lists */
+  .markdown-content ol li {
+    margin-bottom: 7pt;
+  }
+
+  /* Final Verdict Callout */
+  .verdict-box {
+    margin: 12pt 0 4pt;
+    padding: 11pt 14pt;
+    border-left: 3.5pt solid var(--navy);
+    background: var(--surface);
+    border-top: 0.6pt solid var(--border);
+    border-right: 0.6pt solid var(--border);
+    border-bottom: 0.6pt solid var(--border);
+    border-radius: 0 3pt 3pt 0;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .verdict-box.bullish {
+    border-left-color: var(--buy);
+    background: var(--buy-soft);
+  }
+  .verdict-box.bearish {
+    border-left-color: var(--sell);
+    background: var(--sell-soft);
+  }
+  .verdict-box.neutral {
+    border-left-color: var(--hold);
+    background: var(--hold-soft);
+  }
+  .verdict-label {
+    font-family: var(--mono);
+    font-size: 7.5pt;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--navy);
+    margin-bottom: 4pt;
+  }
+  .verdict-box.bullish .verdict-label { color: var(--buy); }
+  .verdict-box.bearish .verdict-label { color: var(--sell); }
+  .verdict-box.neutral .verdict-label { color: var(--hold); }
+  .verdict-box p {
+    margin: 0;
+    font-size: 9.4pt;
+    line-height: 1.52;
+    color: var(--ink);
+  }
+
+  /* Tables (if markdown includes any) */
+  .markdown-content table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 10pt 0 12pt;
+    font-size: 8.8pt;
+    break-inside: avoid;
+  }
+  .markdown-content th {
+    font-family: var(--mono);
+    font-size: 7.5pt;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    text-align: left;
+    color: var(--navy);
+    background: var(--surface);
+    padding: 6pt 8pt;
+    border-top: 1.2pt solid var(--navy);
+    border-bottom: 1pt solid var(--border-strong);
+  }
+  .markdown-content td {
+    padding: 6pt 8pt;
+    border-bottom: 0.6pt solid var(--border);
+    vertical-align: top;
+  }
+
+  /* Hide stray markdown <hr> dividers inside sections */
+  .markdown-content hr {
+    display: none;
+  }
+
+  /* Disclaimer */
+  .disclaimer {
+    margin-top: 20pt;
+    padding-top: 10pt;
+    border-top: 0.75pt solid var(--border-strong);
+    font-size: 7.6pt;
+    color: var(--muted);
+    line-height: 1.48;
+    break-inside: avoid;
+  }
+  .disclaimer strong {
+    color: var(--ink);
+    font-weight: 700;
+  }
 </style>
 </head>
 <body>
 
 <!-- ============================ PAGE 1 — COVER ============================ -->
 <div class="cover-page">
+  <div class="cover-accent-bar"></div>
+
   <div class="cover-top">
-    <div class="wordmark">BarrenWuffet's<br>Research</div>
+    <div>
+      <div class="wordmark">BarrenWuffet's Research</div>
+      <div class="wordmark-sub">EQUITY RESEARCH &amp; INVESTMENT COMMITTEE</div>
+    </div>
     <div class="cover-meta">
       INVESTOR BRIEFING<br>
       {{DATE}}<br>
@@ -191,76 +626,105 @@
     </div>
   </div>
 
-  <div style="margin-top:150pt;">
-    <div class="ticker-line">{{TICKER_FULL}}</div>
+  <div class="cover-hero">
+    <div class="ticker-pill">{{TICKER_FULL}}</div>
     <h1 class="cover-title">{{COMPANY_NAME}}</h1>
-    <div class="cover-sub">Deep-Dive Equity Research & Recommendation</div>
+    <div class="cover-sub">Deep-Dive Equity Research &amp; Recommendation</div>
   </div>
 
-  <div style="margin-top:46pt; display:flex; align-items:center; gap:22pt;">
-    <span class="rating-chip {{RATING_CLASS}}">{{RATING}}</span>
-    <div style="font-size:9pt; line-height:1.5;">
-      <span class="muted">FINAL RATING — PORTFOLIO COMMITTEE</span><br>
-      <span class="muted">HORIZON:</span> {{TIMEFRAME}} &nbsp;&nbsp;|&nbsp;&nbsp; <span class="muted">CONVICTION:</span> {{CONFIDENCE}}<br>
-      {{ONE_LINE_THESIS}}
+  <div class="rating-card">
+    <div class="rating-chip {{RATING_CLASS}}">
+      <span class="rating-chip-label">Rating</span>
+      <span class="rating-chip-value">{{RATING}}</span>
+    </div>
+    <div class="rating-details">
+      <div class="rating-meta-row">
+        Horizon: <strong>{{TIMEFRAME}}</strong> &nbsp;&nbsp;·&nbsp;&nbsp; Conviction: <strong>{{CONFIDENCE}}</strong>
+      </div>
+      {{CONFIDENCE_NOTE_HTML}}
     </div>
   </div>
 
-  <div style="position:absolute; left:0; right:0; bottom:0;">
-    <hr class="rule-hair" style="margin-bottom:14pt;">
+  {{METRICS_STRIP_HTML}}
+
+  <div class="cover-toc">
+    <div class="cover-toc-label">In This Report</div>
+    <div class="cover-toc-grid">
+      <div class="cover-toc-item"><span class="cover-toc-num">01</span><span>Investment Summary</span></div>
+      <div class="cover-toc-item"><span class="cover-toc-num">02</span><span>Fundamental Analysis</span></div>
+      <div class="cover-toc-item"><span class="cover-toc-num">03</span><span>Thesis Validation</span></div>
+      <div class="cover-toc-item"><span class="cover-toc-num">04</span><span>Sector &amp; Macro View</span></div>
+      <div class="cover-toc-item"><span class="cover-toc-num">05</span><span>Catalyst Watch</span></div>
+    </div>
+  </div>
+
+  <div class="cover-footer-wrap">
+    <hr class="rule-hair">
     <div class="cover-foot">
-      <div><b>Prepared for</b><br>Portfolio Investment Committee</div>
-      <div><b>Coverage</b><br>Market · Sentiment · Fundamentals · Macro · Risk</div>
-      <div style="text-align:right;"><b>Report date</b><br>{{DATE}}</div>
+      <div><b>Prepared For</b>Portfolio Investment Committee</div>
+      <div><b>Coverage Scope</b>Market<span class="sep">/</span>Sentiment<span class="sep">/</span>Fundamentals<span class="sep">/</span>Macro<span class="sep">/</span>Risk</div>
+      <div style="text-align:right;"><b>Report Date</b>{{DATE}}</div>
     </div>
   </div>
 </div>
 
-<!-- ===================== CONTENT ===================== -->
-
+<!-- ===================== SECTION 01: EXECUTIVE SUMMARY ===================== -->
 <div class="content-section">
-  <h2 class="section-title">Fundamental Analysis</h2>
-  <hr class="rule-thick">
-  <div class="markdown-content">
-    {{FUNDAMENTALS}}
+  <div class="section-header">
+    <div class="section-kicker">Section 01</div>
+    <h2 class="section-title">Investment Summary</h2>
   </div>
-</div>
-
-<div class="content-section">
-  <h2 class="section-title">Thesis Validation</h2>
-  <hr class="rule-thick">
-  <div class="markdown-content">
-    {{THESIS_VALIDATION}}
-  </div>
-</div>
-
-<div class="content-section">
-  <h2 class="section-title">Sector & Macro View</h2>
-  <hr class="rule-thick">
-  <div class="markdown-content">
-    {{SECTOR_MACRO}}
-  </div>
-</div>
-
-<div class="content-section">
-  <h2 class="section-title">Catalyst Watch</h2>
-  <hr class="rule-thick">
-  <div class="markdown-content">
-    {{CATALYSTS}}
-  </div>
-</div>
-
-<div class="content-section">
-  <h2 class="section-title">Investment Summary</h2>
-  <hr class="rule-thick">
   <div class="markdown-content">
     {{INVESTMENT_SUMMARY}}
   </div>
 </div>
 
-<div class="footnote">
-  <hr class="rule-hair" style="margin-bottom:8pt;">
-  <b style="color:var(--ink);">Disclaimer.</b> Source: BarrenWuffet data pipeline. For informational purposes only; not investment advice.
+<!-- ===================== SECTION 02: FUNDAMENTAL ANALYSIS ===================== -->
+<div class="content-section">
+  <div class="section-header">
+    <div class="section-kicker">Section 02</div>
+    <h2 class="section-title">Fundamental Analysis</h2>
+  </div>
+  <div class="markdown-content">
+    {{FUNDAMENTALS}}
+  </div>
+</div>
+
+<!-- ===================== SECTION 03: THESIS VALIDATION ===================== -->
+<div class="content-section">
+  <div class="section-header">
+    <div class="section-kicker">Section 03</div>
+    <h2 class="section-title">Thesis Validation</h2>
+  </div>
+  <div class="markdown-content">
+    {{THESIS_VALIDATION}}
+  </div>
+</div>
+
+<!-- ===================== SECTION 04: SECTOR & MACRO VIEW ===================== -->
+<div class="content-section">
+  <div class="section-header">
+    <div class="section-kicker">Section 04</div>
+    <h2 class="section-title">Sector &amp; Macro View</h2>
+  </div>
+  <div class="markdown-content">
+    {{SECTOR_MACRO}}
+  </div>
+</div>
+
+<!-- ===================== SECTION 05: CATALYST WATCH ===================== -->
+<div class="content-section">
+  <div class="section-header">
+    <div class="section-kicker">Section 05</div>
+    <h2 class="section-title">Catalyst Watch</h2>
+  </div>
+  <div class="markdown-content">
+    {{CATALYSTS}}
+  </div>
+</div>
+
+<div class="disclaimer">
+  <strong>Disclaimer.</strong> Source: <span class="brand-inline">BarrenWuffet</span> data pipeline. This report is generated for informational and internal research purposes only and does not constitute investment advice, an offer, or a solicitation to buy or sell any security.
 </div>
 
 </body>
