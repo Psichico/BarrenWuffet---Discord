@@ -2,6 +2,7 @@ import os
 import discord
 from discord.ext import commands
 from openai import AsyncOpenAI
+import httpx
 import asyncio
 import io
 from datetime import datetime, timedelta, timezone
@@ -24,6 +25,9 @@ TOKEN = os.getenv("DISCORD_BOT_TOKEN")
 # Primary LLM: Google AI Studio (Gemini OpenAI-compatible API).
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-4-neon").strip() or "gemini-4-neon"
+# Step-2 web-grounded fact-checker (uses Google Search grounding via Gemini REST API).
+FACT_CHECK_ENABLED = os.getenv("FACT_CHECK_ENABLED", "1").strip() != "0"
+GEMINI_FACT_CHECK_MODEL = os.getenv("GEMINI_FACT_CHECK_MODEL", "gemini-helium").strip() or "gemini-helium"
 # Fallback LLM: OpenRouter (OpenAI-compatible API).
 OPENROUTER_API_KEY = os.getenv("OR_JuniorResearcherAPI")
 # Fallback model on OpenRouter (slug, alias, or "@preset/<name>").
@@ -75,6 +79,82 @@ async def find_recent_report(channel, ticker: str):
             if attachment.filename.upper() == target_filename:
                 return message
     return None
+
+async def fact_check_report(ticker: str, draft_report: str) -> str:
+    """
+    Runs a low-cost web-grounded fact-check pass using Gemini + Google Search
+    grounding to catch stale M&A status, inaccurate EPS/FCF figures from
+    Alpha Vantage, or ungrounded price/52-week high levels before PDF rendering.
+    Falls back cleanly to `draft_report` on any error or malformed output.
+    """
+    if not FACT_CHECK_ENABLED or not GEMINI_API_KEY:
+        return draft_report
+
+    today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    url = (
+        f"https://generativelanguage.googleapis.com/v1beta/models/"
+        f"{GEMINI_FACT_CHECK_MODEL}:generateContent"
+    )
+    system_prompt = (
+        "You are a meticulous equity research fact-checker with live Google Search access. "
+        "Verify factual claims in the draft report against current public filings, press releases, "
+        "and market data, and return the corrected full markdown report."
+    )
+    user_prompt = (
+        f"Today's date is {today_str}. Fact-check the following equity research report for {ticker} "
+        f"using Google Search. Specifically verify and fix any errors in:\n"
+        f"1. Latest quarterly earnings results (both GAAP and non-GAAP EPS vs. consensus estimate, beat/miss).\n"
+        f"2. Reported Free Cash Flow (note company-reported FCF if it deducts capitalized software or similar items).\n"
+        f"3. Status, closing date, and financing details of any mentioned M&A deals, acquisitions, or partnerships.\n"
+        f"4. Exchange, current stock price, and 52-week high/low (remove or fix any technical resistance/support above the 52-week high).\n\n"
+        f"RULES:\n"
+        f"- Output ONLY the corrected full markdown report (no preamble, no changelog, no meta-commentary).\n"
+        f"- Preserve ALL 5 exact section headers (1. Fundamental Analysis, 2. Thesis Validation, "
+        f"3. Sector & Macro View, 4. Catalyst Watch, 5. Investment Summary) and all required fields "
+        f"(Stock Ticker / Company Name, Final Recommendation, Confidence Level, Expected Timeframe).\n"
+        f"- Keep the analytical style and structure intact; only correct factual inaccuracies and update "
+        f"any thesis/summary points directly affected by corrected facts.\n\n"
+        f"DRAFT REPORT:\n{draft_report}"
+    )
+    payload = {
+        "systemInstruction": {"parts": [{"text": system_prompt}]},
+        "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+        "tools": [{"google_search": {}}],
+        "generationConfig": {
+            "temperature": 0.1,
+            "maxOutputTokens": 8000,
+        },
+    }
+
+    try:
+        async with httpx.AsyncClient(timeout=90.0) as client:
+            resp = await client.post(
+                url,
+                headers={"x-goog-api-key": GEMINI_API_KEY, "Content-Type": "application/json"},
+                json=payload,
+            )
+            resp.raise_for_status()
+            body = resp.json()
+
+        candidates = body.get("candidates") or []
+        parts = (candidates[0].get("content") or {}).get("parts") or [] if candidates else []
+        checked = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
+
+        required_headers = ("Fundamental Analysis", "Thesis Validation", "Investment Summary")
+        if (
+            checked
+            and len(checked) >= len(draft_report) * 0.5
+            and all(h.lower() in checked.lower() for h in required_headers)
+        ):
+            print(f"Fact-check pass ({GEMINI_FACT_CHECK_MODEL} + Google Search) completed for {ticker}.")
+            return checked
+
+        print(f"WARNING: Fact-check output for {ticker} failed sanity check; using original draft.")
+        return draft_report
+    except Exception as fc_err:
+        print(f"WARNING: Fact-check pass failed for {ticker}: {fc_err} — using original draft.")
+        return draft_report
+
 
 @bot.command(name="research")
 async def research(ctx, ticker: str):
@@ -168,6 +248,11 @@ async def research(ctx, ticker: str):
                 f"⚠️ **{ticker}**: the model hit its token limit and the report may be "
                 f"truncated. Raise OPENROUTER_MAX_TOKENS or lower OPENROUTER_REASONING_EFFORT."
             )
+
+        # Step 2: Web-grounded fact-check pass before PDF generation
+        if FACT_CHECK_ENABLED and GEMINI_API_KEY:
+            await msg.edit(content=f"🔎 Fact-checking **{ticker}** report against live web data...")
+            llm_output = await fact_check_report(ticker, llm_output)
 
         # Generate PDF Bytes using generator
         await msg.edit(content=f"📄 Generating PDF report for **{ticker}**...")

@@ -28,16 +28,19 @@ def fetch_db_data(ticker: str) -> str:
 
             import json
 
-            # Compact news items (headline/date/sentiment only) so a 90-day window
-            # doesn't blow up the prompt with full summaries/URLs for every item.
-            recent_news = [
-                {
+            # Compact news items so a 90-day window doesn't blow up the prompt,
+            # while keeping short summaries on the 20 newest items so recent
+            # earnings / M&A financing details aren't lost.
+            recent_news = []
+            for idx, n in enumerate(snapshot.get("news") or []):
+                item = {
                     "date": n.get("published_at"),
                     "headline": n.get("headline"),
                     "sentiment": n.get("sentiment_label"),
                 }
-                for n in (snapshot.get("news") or [])
-            ]
+                if idx < 20 and n.get("summary"):
+                    item["summary"] = str(n.get("summary")).strip()[:240]
+                recent_news.append(item)
 
             # Extract important data without flooding context window with 60 days of daily price bars
             extracted = {
@@ -46,7 +49,7 @@ def fetch_db_data(ticker: str) -> str:
                 "recent_news": recent_news,
             }
 
-            raw_data_str = json.dumps(extracted, indent=2)
+            raw_data_str = json.dumps(extracted, separators=(",", ":"))
 
             return f"{summary}\n\nRAW DATA (Use this for fundamental analysis):\n{raw_data_str}"
             

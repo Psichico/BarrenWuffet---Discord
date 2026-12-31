@@ -112,11 +112,11 @@ def parse_report_data(raw_text):
             parts = ticker_match.group(1).split()
             data["ticker_only"] = parts[0]
             data["company_name"] = " ".join(parts[1:]) if len(parts) > 1 else parts[0]
-            data["ticker_full"] = f"NASDAQ : {data['ticker_only']} · SECTOR"
+            data["ticker_full"] = data["ticker_only"]
     else:
         data["ticker_only"] = ticker_match.group(1).strip()
         data["company_name"] = ticker_match.group(2).strip()
-        data["ticker_full"] = f"NASDAQ : {data['ticker_only']} · SECTOR"
+        data["ticker_full"] = data["ticker_only"]
     
     timeframe_match = re.search(r"(?:\d\.\s*)?(?:\*\*|)Expected (?:T|t)imeframe:?(?:\*\*|) (.*?)$", raw_text, re.MULTILINE | re.IGNORECASE)
     if not timeframe_match:
@@ -176,7 +176,7 @@ def build_html_report_text(final_state_or_data: dict, ticker: str, config=None, 
     # If the regex parsing failed to find a ticker, fallback to the provided argument
     if not data["ticker_only"]:
         data["ticker_only"] = ticker.upper()
-        data["ticker_full"] = f"NASDAQ : {ticker.upper()} · SECTOR"
+        data["ticker_full"] = ticker.upper()
         data["company_name"] = ticker.upper()
 
     date_str = datetime.now().strftime("%d %B %Y").upper()
