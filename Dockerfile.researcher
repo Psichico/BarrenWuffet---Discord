@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 FROM python:3.11-slim
 
 ENV PYTHONUNBUFFERED=1
@@ -12,11 +13,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends git \
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Install JuniorResearcher deps (including private stockdb repo) without
-# leaving GITHUB_TOKEN behind in ~/.gitconfig.
-ARG GITHUB_TOKEN
+# Install JuniorResearcher deps (including private stockdb repo) using a
+# BuildKit secret mount so GITHUB_TOKEN is never recorded in image history.
 COPY scripts/JuniorResearcher/requirements.txt ./scripts/JuniorResearcher/requirements.txt
-RUN if [ -n "$GITHUB_TOKEN" ]; then \
+RUN --mount=type=secret,id=github_token \
+    GITHUB_TOKEN="$(cat /run/secrets/github_token 2>/dev/null || true)" \
+    && if [ -n "$GITHUB_TOKEN" ]; then \
         git config --global url."https://${GITHUB_TOKEN}@github.com/".insteadOf "https://github.com/"; \
     fi \
     && pip install --no-cache-dir -r scripts/JuniorResearcher/requirements.txt \

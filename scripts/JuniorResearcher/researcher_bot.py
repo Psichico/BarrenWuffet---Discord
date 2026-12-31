@@ -146,27 +146,30 @@ async def fact_check_report(ticker: str, draft_report: str) -> str:
 
         candidates = body.get("candidates") or []
         cand = candidates[0] if candidates else {}
+        finish_reason = (cand.get("finishReason") or "").upper()
         parts = (cand.get("content") or {}).get("parts") or []
         checked = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
         queries = (cand.get("groundingMetadata") or {}).get("webSearchQueries") or []
 
         required_headers = ("Fundamental Analysis", "Thesis Validation", "Investment Summary")
         if (
-            checked
+            finish_reason == "STOP"
+            and checked
             and len(checked) >= len(draft_report) * 0.5
             and all(h.lower() in checked.lower() for h in required_headers)
         ):
             print(
                 f"Fact-check pass ({GEMINI_FACT_CHECK_MODEL}) for {ticker}: "
                 f"draft={len(draft_report)} chars -> checked={len(checked)} chars, "
-                f"search_queries={queries}",
+                f"finish_reason={finish_reason}, search_queries={queries}",
                 flush=True,
             )
             return checked
 
         print(
             f"WARNING: Fact-check output for {ticker} failed sanity check "
-            f"(checked={len(checked)} chars, search_queries={queries}); using original draft.",
+            f"(finish_reason={finish_reason or 'MISSING'}, checked={len(checked)} chars, "
+            f"search_queries={queries}); using original draft.",
             flush=True,
         )
         return draft_report
@@ -202,13 +205,21 @@ async def research(ctx, ticker: str):
         with open(prompt_path, "r", encoding="utf-8") as f:
             prompt_template = f.read()
         
-        # Fetch live data from the database
-        db_data = fetch_db_data(ticker)
+        # Fetch live data from the database without blocking Discord's event loop
+        db_data = await asyncio.to_thread(fetch_db_data, ticker)
 
         # fetch_db_data() returns a plain sentinel string (rather than raising)
-        # when stockDB has nothing for this symbol - fail loudly here instead of
-        # silently asking the LLM to write a report about a ticker that doesn't exist.
-        if db_data.startswith("No data found in stockDB for") or db_data.startswith("Error fetching from stockDB:"):
+        # when stockDB has nothing for this symbol or is unreachable. Distinguish
+        # DB outages from invalid tickers and log the real error.
+        if db_data.startswith("Error fetching from stockDB:"):
+            print(f"ERROR: stockDB failure for {ticker}: {db_data}", flush=True)
+            await msg.delete()
+            await ctx.reply(
+                f"⚠️ The market database is temporarily unavailable while looking up "
+                f"**{ticker}**. Please try again in a few minutes."
+            )
+            return
+        if db_data.startswith("No data found in stockDB for"):
             await msg.delete()
             await ctx.reply(
                 f"❌ **{ticker}** doesn't look like a valid ticker to me — I couldn't find any "
@@ -301,14 +312,21 @@ async def research(ctx, ticker: str):
             
         print(f"Saved {ticker} reports to {report_dir}", flush=True)
         
-        # Send back to Discord
+        # Send back to Discord BEFORE deleting the status message so upload
+        # errors can still edit the status message to inform the user.
         pdf_file = discord.File(fp=io.BytesIO(pdf_bytes), filename=_report_filename(ticker))
-        
-        await msg.delete()
         await ctx.send(content=f"✅ Here is your research report for **{ticker}**:", file=pdf_file)
+        try:
+            await msg.delete()
+        except discord.HTTPException:
+            pass
 
     except Exception as e:
-        await msg.edit(content=f"❌ An error occurred while researching **{ticker}**: {str(e)}")
+        err_text = f"❌ An error occurred while researching **{ticker}**: {str(e)}"
+        try:
+            await msg.edit(content=err_text)
+        except discord.HTTPException:
+            await ctx.send(err_text)
         print(f"Error researching {ticker}: {e}", flush=True)
 
 if __name__ == "__main__":

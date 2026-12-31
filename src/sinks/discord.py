@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
 from typing import Optional
+from zoneinfo import ZoneInfo
 
 import requests
 
@@ -18,6 +20,17 @@ from src.models import NewsItem
 from src.sinks.base import Sink
 
 logger = logging.getLogger(__name__)
+
+_ET_TZ = ZoneInfo("America/New_York")
+
+_WEBHOOK_URL_RE = re.compile(
+    r"(https?://(?:canary\.|ptb\.)?discord(?:app)?\.com/api/webhooks/\d+/)[^\s'\"]+",
+    re.IGNORECASE,
+)
+
+
+def _redact_webhook(msg: object) -> str:
+    return _WEBHOOK_URL_RE.sub(r"\1REDACTED", str(msg))
 
 _RANK = {"low": 0, "medium": 1, "high": 2}
 
@@ -103,7 +116,7 @@ class DiscordSink(Sink):
                 self.webhook_url, json=payload, timeout=self.request_timeout
             )
         except requests.RequestException as e:
-            logger.error("Discord network error on sink %s: %s", self.name, e)
+            logger.error("Discord network error on sink %s: %s", self.name, _redact_webhook(e))
             return False
 
         if 200 <= resp.status_code < 300:
@@ -143,7 +156,10 @@ class DiscordSink(Sink):
         if item.url:
             embed["url"] = item.url
         if item.published_at:
-            embed["timestamp"] = item.published_at.isoformat()
+            ts = item.published_at
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=_ET_TZ)
+            embed["timestamp"] = ts.isoformat()
 
         payload = {"embeds": [embed]}
         if self.username:

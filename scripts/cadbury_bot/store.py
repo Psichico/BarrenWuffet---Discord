@@ -103,6 +103,41 @@ class CadburyStore:
         )
         return int(cur.fetchone()[0])
 
+    def kept_items_since(self, since_iso: str, limit: "int | None" = None) -> list[dict]:
+        """Items flagged strictly after ``since_iso`` (UTC ISO timestamp),
+        covering after-hours and weekend items since the last sent recap."""
+        if limit is None:
+            cur = self._conn.execute(
+                f"SELECT {self._COLS} FROM cadbury_kept_items "
+                "WHERE created_at > ? ORDER BY rowid ASC",
+                (since_iso,),
+            )
+            cols = [c[0] for c in cur.description]
+            return [dict(zip(cols, row)) for row in cur.fetchall()]
+
+        cur = self._conn.execute(
+            f"SELECT {self._COLS} FROM cadbury_kept_items WHERE created_at > ? "
+            f"ORDER BY {self._URGENCY_RANK} DESC, rowid DESC LIMIT ?",
+            (since_iso, int(limit)),
+        )
+        cols = [c[0] for c in cur.description]
+        rows = [dict(zip(cols, row)) for row in cur.fetchall()]
+        rows.sort(key=lambda r: r["rowid"])
+        return rows
+
+    def count_since(self, since_iso: str) -> int:
+        cur = self._conn.execute(
+            "SELECT COUNT(*) FROM cadbury_kept_items WHERE created_at > ?",
+            (since_iso,),
+        )
+        return int(cur.fetchone()[0])
+
+    def last_sent_at(self) -> "str | None":
+        """UTC ISO timestamp of the most recent successful recap send, or None."""
+        cur = self._conn.execute("SELECT MAX(sent_at) FROM cadbury_runs")
+        row = cur.fetchone()
+        return row[0] if row and row[0] else None
+
     # --- run marker ----------------------------------------------------------
 
     def has_run(self, day: str) -> bool:

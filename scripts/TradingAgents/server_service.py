@@ -1,12 +1,15 @@
+import hmac
 import os
+import re
 import sys
 import json
 import logging
+import tempfile
 import requests
 from dotenv import load_dotenv
 
 try:
-    from fastapi import FastAPI, HTTPException, BackgroundTasks
+    from fastapi import Depends, FastAPI, Header, HTTPException, BackgroundTasks
     from pydantic import BaseModel
     from fpdf import FPDF
 except ImportError as e:
@@ -20,6 +23,22 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s: %(mes
 logger = logging.getLogger("server_service")
 
 DISCORD_NEWS_WEBHOOK_URL = os.getenv("DISCORD_NEWS_WEBHOOK_URL")
+TRADING_AGENTS_API_KEY = os.getenv("TRADING_AGENTS_API_KEY", "").strip()
+_TICKER_RE = re.compile(r"^[A-Z0-9.\-]{1,10}$")
+
+
+def _require_api_key(x_api_key: str = Header(default="", alias="X-API-Key")) -> None:
+    if not TRADING_AGENTS_API_KEY:
+        raise HTTPException(status_code=503, detail="Server API key not configured")
+    if not hmac.compare_digest(x_api_key, TRADING_AGENTS_API_KEY):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+
+def _validate_ticker(raw: str) -> str:
+    ticker = raw.upper().strip()
+    if not _TICKER_RE.match(ticker):
+        raise HTTPException(status_code=400, detail="Invalid ticker symbol")
+    return ticker
 
 app = FastAPI(title="Stock Analysis Queue Server")
 
@@ -55,16 +74,21 @@ def send_to_discord(ticker: str, report_text: str):
         logger.error("DISCORD_NEWS_WEBHOOK_URL is not configured.")
         return
 
-    pdf_filename = f"{ticker}_Analysis_Report.pdf"
-    
-    # Generate PDF
+    safe_ticker = _TICKER_RE.match(ticker) and ticker or "UNKNOWN"
+    upload_name = f"{safe_ticker}_Analysis_Report.pdf"
+    tmp_path = None
+
+    # Generate PDF in a safe temporary file (never using raw user input as a path)
     try:
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+            tmp_path = tmp.name
+
         pdf = PDFReport()
         pdf.set_auto_page_break(auto=True, margin=15)
         pdf.add_page()
         
         pdf.set_font("helvetica", "B", 12)
-        pdf.cell(0, 10, f"Ticker: {ticker}", ln=True)
+        pdf.cell(0, 10, f"Ticker: {safe_ticker}", ln=True)
         pdf.set_font("helvetica", "I", 10)
         pdf.cell(0, 8, "Generated via Local LLM (Studio LM + Llama)", ln=True)
         pdf.ln(5)
@@ -72,17 +96,17 @@ def send_to_discord(ticker: str, report_text: str):
         pdf.set_font("helvetica", size=10)
         cleaned_content = report_text.encode("latin-1", "replace").decode("latin-1")
         pdf.multi_cell(0, 6, txt=cleaned_content)
-        pdf.output(pdf_filename)
+        pdf.output(tmp_path)
         
         # Post to Discord Webhook
-        payload = {"content": f"📊 **New Analysis Report Available!** Here is the deep research for **{ticker}**:"}
-        with open(pdf_filename, "rb") as f:
+        payload = {"content": f"📊 **New Analysis Report Available!** Here is the deep research for **{safe_ticker}**:"}
+        with open(tmp_path, "rb") as f:
             files = {
                 "payload_json": (None, json.dumps(payload), "application/json"),
-                "file": (pdf_filename, f, "application/pdf")
+                "file": (upload_name, f, "application/pdf")
             }
-            logger.info(f"Sending PDF for {ticker} to Discord webhook...")
-            resp = requests.post(DISCORD_NEWS_WEBHOOK_URL, files=files)
+            logger.info(f"Sending PDF for {safe_ticker} to Discord webhook...")
+            resp = requests.post(DISCORD_NEWS_WEBHOOK_URL, files=files, timeout=30)
             if resp.status_code >= 300:
                 logger.error(f"Discord API returned status code {resp.status_code}: {resp.text}")
             else:
@@ -92,23 +116,21 @@ def send_to_discord(ticker: str, report_text: str):
         logger.exception("Error generating or sending PDF report")
     finally:
         # Clean up local PDF file
-        if os.path.exists(pdf_filename):
-            os.remove(pdf_filename)
+        if tmp_path and os.path.exists(tmp_path):
+            os.remove(tmp_path)
 
 
-@app.post("/request-analysis")
+@app.post("/request-analysis", dependencies=[Depends(_require_api_key)])
 def request_analysis(req: AnalysisRequest):
     """Endpoint called by user's script to queue a ticker."""
-    ticker = req.ticker.upper().strip()
-    if not ticker:
-        raise HTTPException(status_code=400, detail="Ticker cannot be empty")
+    ticker = _validate_ticker(req.ticker)
     
     PENDING_TICKERS.append(ticker)
     logger.info(f"Queued analysis request for: {ticker}")
     return {"status": "queued", "ticker": ticker, "position": len(PENDING_TICKERS)}
 
 
-@app.get("/pending-analysis")
+@app.get("/pending-analysis", dependencies=[Depends(_require_api_key)])
 def get_pending():
     """Endpoint polled by the home laptop to get work."""
     if PENDING_TICKERS:
@@ -118,12 +140,13 @@ def get_pending():
     return {"ticker": None}
 
 
-@app.post("/submit-report")
+@app.post("/submit-report", dependencies=[Depends(_require_api_key)])
 def submit_report(submission: AnalysisSubmission, background_tasks: BackgroundTasks):
     """Endpoint called by the home laptop to upload the report."""
-    logger.info(f"Received completed report for {submission.ticker}")
+    ticker = _validate_ticker(submission.ticker)
+    logger.info(f"Received completed report for {ticker}")
     # Run PDF generation & discord post asynchronously in background
-    background_tasks.add_task(send_to_discord, submission.ticker, submission.report_text)
+    background_tasks.add_task(send_to_discord, ticker, submission.report_text)
     return {"status": "accepted"}
 
 

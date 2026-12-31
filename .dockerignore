@@ -1,0 +1,25 @@
+# Never copy local secrets, databases, git metadata, or virtualenvs into Docker images.
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+
+.git
+.gitignore
+.venv
+venv
+__pycache__
+**/__pycache__
+*.pyc
+*.pyo
+.pytest_cache
+.claude
+
+seen.db
+*.db
+*.sqlite
+*.sqlite3
+
+output/
+tests/

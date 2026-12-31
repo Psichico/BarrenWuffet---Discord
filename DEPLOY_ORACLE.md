@@ -60,8 +60,17 @@ Fill in your secrets in `.env` (copy them from your Render Dashboard + your new 
 - `GMAIL_ADDRESS`, `GMAIL_APP_PASSWORD`
 - `DISCORD_BOT_TOKEN`
 - `GITHUB_TOKEN` (PAT with read access to `HirkshireBathaway---Database`)
+- `DATABASE_URL` (Postgres connection string for `stockdb`, e.g. `postgresql://stockdb:<pass>@stockdb-postgres:5432/stockdb`)
 
 Save and exit (`Ctrl+O`, `Enter`, `Ctrl+X`).
+
+### 3b. Ensure the external `stockdb-net` Docker network exists
+
+`docker-compose.yml` attaches `junior-researcher-bot` to the external `stockdb-net` network so it can reach the `stockdb` Postgres container. If you have not already brought up your `stockdb` stack on this VM, create the network first (otherwise `docker compose up` will fail for both bots):
+
+```bash
+docker network create stockdb-net
+```
 
 ---
 

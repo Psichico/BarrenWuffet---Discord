@@ -71,6 +71,12 @@ no prose, no markdown fences. One object per input item:
 """
 
 
+# Reasonable HTTP timeout & retry ceiling so a hanging LLM endpoint cannot
+# stall the polling loop for 30 minutes (OpenAI SDK defaults to 600s × 3).
+_LLM_TIMEOUT_SECONDS = 60.0
+_LLM_MAX_RETRIES = 1
+
+
 class ClaudeFilter(Filter):
     def __init__(self, llm: LLMConfig, client=None, gemini_client=None):
         """``gemini_client`` is the primary OpenAI-compatible client pointed at
@@ -93,6 +99,8 @@ class ClaudeFilter(Filter):
             self._gemini_client = OpenAI(
                 base_url=_GEMINI_BASE_URL,
                 api_key=api_key,
+                timeout=_LLM_TIMEOUT_SECONDS,
+                max_retries=_LLM_MAX_RETRIES,
             )
         return self._gemini_client
 
@@ -105,6 +113,8 @@ class ClaudeFilter(Filter):
             self._client = OpenAI(
                 base_url=_OPENROUTER_BASE_URL,
                 api_key=os.environ.get(_API_KEY_ENV_VAR),
+                timeout=_LLM_TIMEOUT_SECONDS,
+                max_retries=_LLM_MAX_RETRIES,
             )
         return self._client
 
@@ -241,10 +251,18 @@ class ClaudeFilter(Filter):
                 continue
             self._apply(item, obj)
 
+    @staticmethod
+    def _parse_bool(val) -> bool:
+        if isinstance(val, bool):
+            return val
+        if isinstance(val, str):
+            return val.strip().lower() == "true"
+        return False
+
     def _apply(self, item: NewsItem, obj: dict) -> None:
         disable_filtering = os.environ.get("DISABLE_FILTERING", "").lower() in ("true", "1", "yes")
 
-        keep_val = bool(obj.get("keep", False))
+        keep_val = self._parse_bool(obj.get("keep", False))
         if disable_filtering:
             keep_val = True
 

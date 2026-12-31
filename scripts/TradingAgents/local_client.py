@@ -19,6 +19,7 @@ logger = logging.getLogger("local_client")
 
 # Configuration
 SERVER_URL = os.getenv("SERVER_URL", "http://your-render-server.onrender.com")
+TRADING_AGENTS_API_KEY = os.getenv("TRADING_AGENTS_API_KEY", "").strip()
 LM_STUDIO_URL = os.getenv("LM_STUDIO_URL", "http://localhost:1234/v1")
 LLM_MODEL_NAME = os.getenv("LLM_MODEL_NAME", "llama-model-name")
 POLL_INTERVAL_SECONDS = int(os.getenv("POLL_INTERVAL_SECONDS", 10))
@@ -33,8 +34,9 @@ def poll_and_process():
     while True:
         try:
             # 1. Poll the server for work
+            auth_headers = {"X-API-Key": TRADING_AGENTS_API_KEY} if TRADING_AGENTS_API_KEY else {}
             poll_endpoint = f"{SERVER_URL.rstrip('/')}/pending-analysis"
-            resp = requests.get(poll_endpoint, timeout=10)
+            resp = requests.get(poll_endpoint, headers=auth_headers, timeout=10)
             
             if resp.status_code == 200:
                 data = resp.json()
@@ -73,7 +75,9 @@ def poll_and_process():
                     }
                     
                     logger.info(f"Uploading analysis back to server {submit_endpoint}...")
-                    submit_resp = requests.post(submit_endpoint, json=submit_data, timeout=15)
+                    submit_resp = requests.post(
+                        submit_endpoint, json=submit_data, headers=auth_headers, timeout=15
+                    )
                     
                     if submit_resp.status_code == 200:
                         logger.info(f"✓ Analysis for {ticker} successfully uploaded and queued for Discord delivery.")

@@ -108,3 +108,23 @@ def test_network_error_returns_empty(monkeypatch):
     monkeypatch.setattr(finviz_mod.time, "sleep", lambda *_: None)
     src = FinvizNewsSource(watchlist=["NVDA"])
     assert src.fetch() == []
+
+
+def test_malformed_csv_row_with_extra_columns_does_not_abort_feed(monkeypatch):
+    """Finding #18: a CSV row with extra unquoted commas produces a None: [...]
+    entry in DictReader and must not raise AttributeError for the whole feed."""
+    bad_csv = (
+        "Title,Source,Date,Url,Ticker\n"
+        "NVDA beats,Bloomberg,2026-07-01 16:05:00,https://finviz.com/news/1,NVDA,EXTRA1,EXTRA2\n"
+        "AMD launches GPU,Reuters,2026-07-01 09:00:00,https://finviz.com/news/2,AMD\n"
+    )
+    monkeypatch.setenv("FINVIZ_AUTH_TOKEN", "tok")
+    monkeypatch.setattr(finviz_mod.requests, "get",
+                        lambda *a, **k: _FakeResp(bad_csv))
+    monkeypatch.setattr(finviz_mod.time, "sleep", lambda *_: None)
+
+    src = FinvizNewsSource(watchlist=["NVDA"])
+    items = src.fetch()
+    assert len(items) == 2
+    assert items[0].headline == "NVDA beats"
+    assert items[1].headline == "AMD launches GPU"

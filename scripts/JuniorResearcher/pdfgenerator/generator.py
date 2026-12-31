@@ -154,6 +154,25 @@ def _postprocess_section_html(raw_html: str) -> str:
 
     soup = BeautifulSoup(raw_html, "html.parser")
 
+    # 0. Sanitize raw HTML that may have been injected via LLM output or web data:
+    #    strip executable/active/external-resource tags and unsafe attributes.
+    _FORBIDDEN_TAGS = (
+        "script", "style", "iframe", "object", "embed", "form", "input",
+        "button", "textarea", "select", "link", "meta", "base", "svg",
+        "math", "img", "video", "audio", "source",
+    )
+    for bad in soup.find_all(_FORBIDDEN_TAGS):
+        bad.decompose()
+    for tag in soup.find_all(True):
+        for attr in list(tag.attrs):
+            attr_l = attr.lower()
+            if attr_l.startswith("on") or attr_l == "style":
+                del tag.attrs[attr]
+            elif attr_l in ("href", "src", "xlink:href"):
+                val = str(tag.attrs[attr]).strip().lower()
+                if not (val.startswith("http://") or val.startswith("https://")):
+                    del tag.attrs[attr]
+
     # 1. Remove stray <hr> elements
     for hr in soup.find_all("hr"):
         hr.decompose()
@@ -312,12 +331,26 @@ def extract_section(text: str, start_header: str, next_header: str | None = None
     return ""
 
 
+_NEGATION_PREFIX_RE = re.compile(
+    r"(?:\bnot(?:\s+a|\s+an)?|\bno|\bnever|\bavoid|\bdon'?t|\bdo\s+not)\s+$",
+    re.IGNORECASE,
+)
+
+
 def _classify_rating_text(text: str):
-    """Maps a short rating phrase (e.g. 'Strong Buy', 'Bearish') to Buy/Sell/Hold."""
+    """Maps a short rating phrase (e.g. 'Strong Buy', 'Hold — would buy below $150')
+    to Buy/Sell/Hold by picking the earliest non-negated rating keyword."""
+    best_label = None
+    best_pos = None
     for pattern, label in _RATING_KEYWORDS:
-        if pattern.search(text):
-            return label
-    return None
+        for m in pattern.finditer(text):
+            prefix = text[max(0, m.start() - 20):m.start()]
+            if _NEGATION_PREFIX_RE.search(prefix):
+                continue
+            if best_pos is None or m.start() < best_pos:
+                best_pos = m.start()
+                best_label = label
+    return best_label
 
 
 def extract_rating(summary_text: str, raw_text: str, ticker: str = "UNKNOWN"):
@@ -514,7 +547,7 @@ def parse_report_data(raw_text: str) -> dict:
     summary_raw = extract_section(
         raw_text,
         r"(?:^|\n)\s*(?:\#+\s*)?(?:\*{0,2})(?:5\.\s*)?Investment Summary(?:\*{0,2})",
-        r"(?:^|\n)\s*(?:\#+\s*)?(?:\*{0,2})Conclusion",
+        r"(?:^|\n)\s*(?:#+\s*\*{0,2}Conclusion\*{0,2}\b|\*{2}Conclusion\*{2}\s*:?\s*(?=\n|$))",
     )
     if not summary_raw:
         summary_raw = extract_section(
@@ -694,10 +727,20 @@ def generate_pdf_report_bytes(
     temp_html_path.write_text(html_content, encoding="utf-8")
     file_url = temp_html_path.resolve().as_uri()
 
+    allowed_prefix = resources_root.resolve().as_uri().rstrip("/") + "/"
+
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch()
             page = browser.new_page()
+            # Block all network requests and any file:// access outside resources_root
+            # so injected HTML cannot exfiltrate local files or phone home.
+            page.route(
+                "**/*",
+                lambda route: route.continue_()
+                if route.request.url.startswith(allowed_prefix)
+                else route.abort(),
+            )
             page.goto(file_url, wait_until="networkidle")
             pdf_bytes = page.pdf(
                 width="8.5in",

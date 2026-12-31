@@ -127,13 +127,28 @@ class SeenStore:
 
     # --- story-level dedupe (`story_seen`) ----------------------------------
 
-    def has_recent_story(self, story_key: str, window_hours: float = 24.0) -> bool:
-        """True if this story_key was marked seen within the last window_hours."""
-        return self._has_key("story_seen", "story_key", "last_seen", story_key,
+    @staticmethod
+    def _scoped_story_key(story_key: str, channel: Optional[str]) -> str:
+        if not story_key:
+            return ""
+        return f"{channel}:{story_key}" if channel else story_key
+
+    def has_recent_story(self, story_key: str, window_hours: float = 24.0,
+                         channel: Optional[str] = None) -> bool:
+        """True if this story_key was marked seen within the last window_hours.
+
+        When ``channel`` is given, deduplication is scoped per channel/sink so
+        different channels (e.g. #news and #stocks) can each deliver the story
+        once without suppressing each other.
+        """
+        scoped = self._scoped_story_key(story_key, channel)
+        return self._has_key("story_seen", "story_key", "last_seen", scoped,
                               window_hours=window_hours)
 
-    def mark_story_seen(self, story_key: str) -> None:
-        self._mark_key("story_seen", "story_key", "last_seen", story_key)
+    def mark_story_seen(self, story_key: str,
+                        channel: Optional[str] = None) -> None:
+        scoped = self._scoped_story_key(story_key, channel)
+        self._mark_key("story_seen", "story_key", "last_seen", scoped)
 
     def prune_stories(self, older_than_days: int = 7) -> None:
         self._prune_table("story_seen", "last_seen", older_than_days)

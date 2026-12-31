@@ -21,18 +21,29 @@ class EmailMailer:
     def __init__(self, cfg: CadburyConfig):
         self.cfg = cfg
 
-    def send(self, subject: str, body: str) -> bool:
+    def is_configured(self) -> bool:
+        """Check whether SMTP credentials and recipients are present before
+        spending an LLM call to compose the recap."""
         cfg = self.cfg
         sender = os.environ.get(cfg.sender_env_var, "").strip()
         password = os.environ.get(cfg.password_env_var, "").strip()
         recipients = [r for r in cfg.recipients if r]
-
         if not sender or not password:
             logger.warning("cadbury_bot: %s / %s not set — cannot send recap",
                            cfg.sender_env_var, cfg.password_env_var)
             return False
         if not recipients:
             logger.warning("cadbury_bot: no recipients configured — not sending")
+            return False
+        return True
+
+    def send(self, subject: str, body: str) -> bool:
+        cfg = self.cfg
+        sender = os.environ.get(cfg.sender_env_var, "").strip()
+        password = os.environ.get(cfg.password_env_var, "").strip()
+        recipients = [r for r in cfg.recipients if r]
+
+        if not self.is_configured():
             return False
 
         msg = EmailMessage()

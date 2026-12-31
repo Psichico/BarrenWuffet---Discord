@@ -58,7 +58,15 @@ cp .env.example .env
 nano .env
 ```
 
-Paste your secrets into `.env` (`GEMINI_API_KEY`, the 3 refreshed OpenRouter keys, `FINVIZ_AUTH_TOKEN`, `DATA_PROVIDER=hybrid`, `TIINGO_API_KEY`, `FINNHUB_API_KEY`, `SEC_EDGAR_USER_AGENT`, Discord webhooks + `DISCORD_BOT_TOKEN`, `GMAIL_ADDRESS`, `GMAIL_APP_PASSWORD`, `GITHUB_TOKEN`), then save (`Ctrl+O`, `Enter`, `Ctrl+X`).
+Paste your secrets into `.env` (`GEMINI_API_KEY`, the 3 refreshed OpenRouter keys, `FINVIZ_AUTH_TOKEN`, `DATABASE_URL`, `DATA_PROVIDER=hybrid`, `TIINGO_API_KEY`, `FINNHUB_API_KEY`, `SEC_EDGAR_USER_AGENT`, Discord webhooks + `DISCORD_BOT_TOKEN`, `GMAIL_ADDRESS`, `GMAIL_APP_PASSWORD`, `GITHUB_TOKEN`), then save (`Ctrl+O`, `Enter`, `Ctrl+X`).
+
+### 3b. Ensure the external `stockdb-net` Docker network exists
+
+`docker-compose.yml` attaches `junior-researcher-bot` to the external `stockdb-net` network so it can reach the `stockdb` Postgres container. If you have not already brought up your `stockdb` stack on this VM, create the network first (otherwise `docker compose up` will fail for both bots):
+
+```bash
+docker network create stockdb-net
+```
 
 ---
 

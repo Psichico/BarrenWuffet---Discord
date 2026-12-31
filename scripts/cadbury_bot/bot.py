@@ -29,6 +29,9 @@ class CadburyBot:
         self.composer = composer
         self.mailer = mailer
         self._client = client         # None -> composer builds the real client
+        # Cache the composed recap for the current day so SMTP retries never
+        # re-run the LLM. Format: (day, subject, body, item_count, total).
+        self._cached_recap: "tuple[str, str, str, int, int] | None" = None
 
     # --- the loop hook ---------------------------------------------------------
 
@@ -61,26 +64,55 @@ class CadburyBot:
             except ValueError:
                 logger.warning("cadbury_bot: bad --date %r, using today", day)
                 day = now.date().isoformat()
+            explicit_day = True
         else:
             day = now.date().isoformat()
+            explicit_day = False
         if self.store.has_run(day) and not force:
             logger.info("cadbury_bot: recap already sent for %s (use --force)", day)
             return False
-        sent = self._send_for(day, now)
+        sent = self._send_for(day, now, use_since_last_run=not explicit_day)
         self.store.prune(self.cfg.prune_kept_days, self.cfg.prune_runs_days)
         return sent
 
     # --- internals --------------------------------------------------------
 
-    def _send_for(self, day: str, now) -> bool:
-        total = self.store.count_for_day(day)
-        items = self.store.kept_items_for_day(day, limit=self.cfg.digest_max_items)
-        body = self.composer(self.cfg, items, now, client=self._client, total=total)
-        subject = f"{self.cfg.subject_prefix} — {now.strftime('%a, %b %d %Y')}"
+    def _send_for(self, day: str, now, *, use_since_last_run: bool = True) -> bool:
+        # Check mail configuration BEFORE invoking the LLM so missing/revoked
+        # mail settings never burn LLM spend on every poll.
+        if hasattr(self.mailer, "is_configured") and not self.mailer.is_configured():
+            return False
+
+        if self._cached_recap is not None and self._cached_recap[0] == day:
+            _, subject, body, item_count, total = self._cached_recap
+        else:
+            last_sent = (
+                self.store.last_sent_at()
+                if use_since_last_run and hasattr(self.store, "last_sent_at")
+                else None
+            )
+            if last_sent:
+                total = self.store.count_since(last_sent)
+                items = self.store.kept_items_since(
+                    last_sent, limit=self.cfg.digest_max_items
+                )
+            else:
+                total = self.store.count_for_day(day)
+                items = self.store.kept_items_for_day(
+                    day, limit=self.cfg.digest_max_items
+                )
+            body = self.composer(
+                self.cfg, items, now, client=self._client, total=total
+            )
+            subject = f"{self.cfg.subject_prefix} — {now.strftime('%a, %b %d %Y')}"
+            item_count = len(items)
+            self._cached_recap = (day, subject, body, item_count, total)
+
         if self.mailer.send(subject, body):
+            self._cached_recap = None
             self.store.mark_run(day)  # only mark on a real send -> retry next loop
             logger.info("cadbury_bot: recap sent for %s (%d of %d flagged)",
-                        day, len(items), total)
+                        day, item_count, total)
             return True
         logger.warning("cadbury_bot: recap send failed for %s - will retry", day)
         return False

@@ -21,8 +21,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.researcher
-      args:
-        GITHUB_TOKEN: ${GITHUB_TOKEN}
+      secrets:
+        - github_token
     container_name: junior-researcher-bot
     restart: unless-stopped
     env_file:
@@ -40,6 +40,10 @@ services:
 
 volumes:
   news-bot-data:
+
+secrets:
+  github_token:
+    environment: GITHUB_TOKEN
 
 networks:
   stockdb-net:

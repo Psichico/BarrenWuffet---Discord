@@ -151,3 +151,53 @@ def test_missing_story_key_never_suppressed(tmp_path):
     orch._run_once()
 
     assert sink.delivered == ["url-a", "url-b"]
+
+
+class _SourceFilteredSink(_RecordingSink):
+    def __init__(self, name, allowed_sources):
+        super().__init__(name)
+        self.allowed_sources = set(allowed_sources)
+
+    def accepts(self, item):
+        return item.source in self.allowed_sources
+
+
+def test_per_channel_story_dedupe_allows_both_channels_once(tmp_path):
+    """Finding #5: #news and #stocks each get a story once, but neither channel
+    gets duplicates of that same story within 24h."""
+    store = SeenStore(str(tmp_path / "seen.db"))
+    news_sink = _SourceFilteredSink("discord_news", ["finviz_market"])
+    stocks_sink = _SourceFilteredSink("discord_stocks", ["finviz_stocks"])
+
+    item_market = NewsItem(
+        id="url-market-1", source="finviz_market",
+        headline="NVDA beats earnings", url="url-market-1",
+        meta={"story_key": "nvda-earnings"},
+    )
+    item_stocks = NewsItem(
+        id="url-stocks-1", source="finviz_stocks",
+        headline="Nvidia tops Q4 estimates", url="url-stocks-1",
+        meta={"story_key": "nvda-earnings"},
+    )
+    item_stocks_dup = NewsItem(
+        id="url-stocks-2", source="finviz_stocks",
+        headline="NVDA Q4 earnings beat recap", url="url-stocks-2",
+        meta={"story_key": "nvda-earnings"},
+    )
+
+    orch = Orchestrator(
+        sources=[
+            _FakeSource("finviz_market", [item_market]),
+            _FakeSource("finviz_stocks", [item_stocks, item_stocks_dup]),
+        ],
+        filter_=_StoryTaggingFilter(),
+        sinks=[news_sink, stocks_sink],
+        store=store,
+        poll_interval_seconds=300,
+        batch_size=20,
+        warm_start=False,
+    )
+    orch._run_once()
+
+    assert news_sink.delivered == ["url-market-1"]
+    assert stocks_sink.delivered == ["url-stocks-1"]  # got it once, dup suppressed

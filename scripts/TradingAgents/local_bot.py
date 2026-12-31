@@ -1,3 +1,4 @@
+import asyncio
 import os
 import sys
 import logging
@@ -95,14 +96,15 @@ async def analyze(ctx, ticker: str):
 
         logger.info(f"Querying local LLM at {LM_STUDIO_URL} for ticker {ticker}...")
         
-        response = ai_client.chat.completions.create(
+        response = await asyncio.to_thread(
+            ai_client.chat.completions.create,
             model=LLM_MODEL_NAME,
             messages=[
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt}
             ],
             temperature=0.7,
-            max_tokens=2048
+            max_tokens=2048,
         )
         
         report_text = response.choices[0].message.content
@@ -110,7 +112,7 @@ async def analyze(ctx, ticker: str):
         
         # Output paths
         pdf_path = f"{ticker}_Analysis_Report.pdf"
-        generate_pdf_report(ticker, report_text, pdf_path)
+        await asyncio.to_thread(generate_pdf_report, ticker, report_text, pdf_path)
         
         logger.info(f"Uploading PDF {pdf_path} to channel...")
         with open(pdf_path, "rb") as f:

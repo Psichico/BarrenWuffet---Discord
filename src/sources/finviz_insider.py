@@ -4,8 +4,10 @@ import csv
 import io
 import logging
 import os
+import re
 from datetime import datetime
 from typing import Optional
+from zoneinfo import ZoneInfo
 
 import requests
 
@@ -13,6 +15,14 @@ from src.models import NewsItem
 from src.sources.base import Source
 
 logger = logging.getLogger(__name__)
+
+_ET_TZ = ZoneInfo("America/New_York")
+
+_SECRET_QUERY_RE = re.compile(r"(auth=)[^&\s'\"]+", re.IGNORECASE)
+
+
+def _redact_secrets(msg: object) -> str:
+    return _SECRET_QUERY_RE.sub(r"\1REDACTED", str(msg))
 
 
 class FinvizInsiderSource(Source):
@@ -27,8 +37,10 @@ class FinvizInsiderSource(Source):
         self.pid = pid
         self.min_value = min_value
         self.request_timeout = request_timeout
+        self.last_fetch_ok: bool = True
 
     def fetch(self) -> list[NewsItem]:
+        self.last_fetch_ok = False
         token = os.environ.get("FINVIZ_AUTH_TOKEN")
         if not token:
             logger.error(
@@ -42,15 +54,21 @@ class FinvizInsiderSource(Source):
 
         # 1. Fetch watchlist from portfolio PID
         watchlist = self._fetch_watchlist(token)
+        if watchlist is None:
+            return []
         if not watchlist:
             logger.info("Watchlist is empty; no insider trades to filter.")
+            self.last_fetch_ok = True
             return []
 
         # 2. Fetch insider transactions
         items = self._fetch_insider_trades(token, watchlist)
+        if items is None:
+            return []
+        self.last_fetch_ok = True
         return items
 
-    def _fetch_watchlist(self, token: str) -> set[str]:
+    def _fetch_watchlist(self, token: str) -> Optional[set[str]]:
         url = "https://elite.finviz.com/export/portfolio"
         params = {
             "pid": self.pid,
@@ -59,18 +77,18 @@ class FinvizInsiderSource(Source):
         try:
             resp = requests.get(url, params=params, timeout=self.request_timeout)
         except requests.RequestException as e:
-            logger.error("Error fetching portfolio watchlist for PID %s: %s", self.pid, e)
-            return set()
+            logger.error("Error fetching portfolio watchlist for PID %s: %s", self.pid, _redact_secrets(e))
+            return None
 
         if resp.status_code != 200:
             logger.error("Non-200 status code fetching portfolio watchlist: HTTP %s", resp.status_code)
-            return set()
+            return None
 
         resp.encoding = "utf-8"
         text = resp.text
         if text.lstrip().lower().startswith("<!doctype") or "<html" in text[:200].lower():
             logger.error("Portfolio export returned HTML — auth failure or invalid PID.")
-            return set()
+            return None
 
         tickers = set()
         try:
@@ -84,7 +102,7 @@ class FinvizInsiderSource(Source):
 
         return tickers
 
-    def _fetch_insider_trades(self, token: str, watchlist: set[str]) -> list[NewsItem]:
+    def _fetch_insider_trades(self, token: str, watchlist: set[str]) -> Optional[list[NewsItem]]:
         url = "https://elite.finviz.com/export/insiders"
         params = {
             "tc": "7",  # fetch all types so we can filter buys and sales ourselves
@@ -93,18 +111,18 @@ class FinvizInsiderSource(Source):
         try:
             resp = requests.get(url, params=params, timeout=self.request_timeout)
         except requests.RequestException as e:
-            logger.error("Error fetching insider trades: %s", e)
-            return []
+            logger.error("Error fetching insider trades: %s", _redact_secrets(e))
+            return None
 
         if resp.status_code != 200:
             logger.error("Non-200 status code fetching insider trades: HTTP %s", resp.status_code)
-            return []
+            return None
 
         resp.encoding = "utf-8"
         text = resp.text
         if text.lstrip().lower().startswith("<!doctype") or "<html" in text[:200].lower():
             logger.error("Insider trades export returned HTML — auth failure.")
-            return []
+            return None
 
         items: list[NewsItem] = []
         try:
@@ -171,7 +189,7 @@ class FinvizInsiderSource(Source):
         # SEC Form 4 dates are typically "MM/DD/YYYY HH:MM"
         for fmt in ("%m/%d/%Y %H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
             try:
-                return datetime.strptime(value, fmt)
+                return datetime.strptime(value, fmt).replace(tzinfo=_ET_TZ)
             except ValueError:
                 continue
         return None
