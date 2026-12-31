@@ -58,7 +58,7 @@ cp .env.example .env
 nano .env
 ```
 
-Paste your secrets into `.env` (`GEMINI_API_KEY`, the 3 refreshed OpenRouter keys, `FINVIZ_AUTH_TOKEN`, Discord webhooks + `DISCORD_BOT_TOKEN`, `GMAIL_ADDRESS`, `GMAIL_APP_PASSWORD`, `GITHUB_TOKEN`), then save (`Ctrl+O`, `Enter`, `Ctrl+X`).
+Paste your secrets into `.env` (`GEMINI_API_KEY`, the 3 refreshed OpenRouter keys, `FINVIZ_AUTH_TOKEN`, `DATA_PROVIDER=hybrid`, `TIINGO_API_KEY`, `FINNHUB_API_KEY`, `SEC_EDGAR_USER_AGENT`, Discord webhooks + `DISCORD_BOT_TOKEN`, `GMAIL_ADDRESS`, `GMAIL_APP_PASSWORD`, `GITHUB_TOKEN`), then save (`Ctrl+O`, `Enter`, `Ctrl+X`).
 
 ---
 
