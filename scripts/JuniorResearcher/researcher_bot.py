@@ -80,16 +80,16 @@ async def find_recent_report(channel, ticker: str):
                 return message
     return None
 
-async def fetch_web_verification_brief(ticker: str) -> str:
+async def fact_check_report(ticker: str, draft_report: str) -> str:
     """
-    Runs a short, web-grounded verification pass using Gemini + Google Search
-    BEFORE drafting the report. Produces a concise fact sheet covering latest
-    quarterly GAAP/non-GAAP EPS, company-reported FCF, M&A closing/financing
-    status, and 52-week high/low so the main model drafts ONCE with accurate
-    facts (avoiding second-pass rewrite typos and Alpha Vantage data errors).
+    Runs a post-draft, web-grounded fact-check pass using Gemini + Google Search
+    grounding right before PDF generation. Performs surgical factual fixes
+    (latest GAAP/non-GAAP EPS, company-reported FCF, M&A closing/financing
+    status, exchange, 52-week high/low) while preserving the draft's depth,
+    structure, and numbers. Falls back cleanly to `draft_report` on any error.
     """
     if not FACT_CHECK_ENABLED or not GEMINI_API_KEY:
-        return ""
+        return draft_report
 
     today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     url = (
@@ -97,23 +97,32 @@ async def fetch_web_verification_brief(ticker: str) -> str:
         f"{GEMINI_FACT_CHECK_MODEL}:generateContent"
     )
     system_prompt = (
-        "You are a financial research verifier with live Google Search access. "
-        "Search the web for the latest official earnings releases, 10-Q/8-K filings, "
-        "and press releases, and return a concise, factual bulleted verification brief. "
-        "Never guess; only state facts confirmed by search results."
+        "You are a meticulous equity research fact-checker with live Google Search access. "
+        "You MUST use Google Search to verify factual claims in the draft report against current "
+        "filings, earnings releases, and press releases, then make ONLY surgical factual corrections "
+        "without dropping analysis, peer comps, or introducing typos."
     )
     user_prompt = (
-        f"Today's date is {today_str}. Use Google Search to build a concise Live Web Verification Brief "
-        f"for US stock ticker {ticker}. Cover ONLY these 5 items in 15-20 concise bullets:\n"
-        f"1. Official Company Name & Exchange (e.g., NYSE or NASDAQ).\n"
-        f"2. Most recent reported quarter (quarter + report date): BOTH GAAP diluted EPS and non-GAAP diluted EPS "
-        f"vs. Wall Street consensus estimate (explicitly state beat or miss), plus quarterly revenue.\n"
-        f"3. Most recent quarter company-reported Free Cash Flow (explicitly note if the company deducts "
-        f"capitalized software or other items from OCF minus CapEx).\n"
-        f"4. Any major M&A acquisitions or deals in the last 6 months: exact current status (announced vs. CLOSED), "
-        f"exact closing date if closed, and disclosed financing mix (cash vs. stock / debt).\n"
-        f"5. Current share price and exact 52-week high / 52-week low.\n"
-        f"Keep it compact, factual, and cite dates."
+        f"Today's date is {today_str}. Fact-check the following equity research draft for {ticker} "
+        f"using Google Search BEFORE it is rendered to PDF.\n\n"
+        f"MANDATORY CHECKS (verify each via Google Search):\n"
+        f"1. Latest reported quarter earnings: verify BOTH GAAP and non-GAAP diluted EPS vs. consensus "
+        f"estimate (beat vs. miss) — do not trust stale/incorrect EPS numbers in the draft.\n"
+        f"2. Latest quarter Free Cash Flow: verify company-reported FCF (note if capitalized software "
+        f"or similar items are deducted from OCF minus CapEx).\n"
+        f"3. M&A / acquisitions / major deals mentioned: verify whether the deal is still pending or "
+        f"already CLOSED, the exact closing date, and any disclosed cash/stock financing mix.\n"
+        f"4. Exchange, current share price, and 52-week high/low: fix any wrong exchange or technical "
+        f"resistance level that exceeds the actual 52-week high.\n\n"
+        f"STRICT EDITING RULES:\n"
+        f"- Output ONLY the corrected full markdown report (no preamble, no changelog, no meta-commentary).\n"
+        f"- Make SURGICAL edits only: preserve ALL existing depth (peer comps, valuation math, indicators, "
+        f"negative signs like -$31.51M, analyst Buy/Hold/Sell counts, and exact dates).\n"
+        f"- Preserve ALL 5 exact section headers (1. Fundamental Analysis, 2. Thesis Validation, "
+        f"3. Sector & Macro View, 4. Catalyst Watch, 5. Investment Summary) and all required fields "
+        f"(Stock Ticker / Company Name, Final Recommendation, Confidence Level, Expected Timeframe).\n"
+        f"- Update thesis/summary bullets ONLY where directly affected by a corrected fact.\n\n"
+        f"DRAFT REPORT:\n{draft_report}"
     )
     payload = {
         "systemInstruction": {"parts": [{"text": system_prompt}]},
@@ -121,12 +130,12 @@ async def fetch_web_verification_brief(ticker: str) -> str:
         "tools": [{"google_search": {}}],
         "generationConfig": {
             "temperature": 0.1,
-            "maxOutputTokens": 2048,
+            "maxOutputTokens": 16000,
         },
     }
 
     try:
-        async with httpx.AsyncClient(timeout=60.0) as client:
+        async with httpx.AsyncClient(timeout=120.0) as client:
             resp = await client.post(
                 url,
                 headers={"x-goog-api-key": GEMINI_API_KEY, "Content-Type": "application/json"},
@@ -138,21 +147,35 @@ async def fetch_web_verification_brief(ticker: str) -> str:
         candidates = body.get("candidates") or []
         cand = candidates[0] if candidates else {}
         parts = (cand.get("content") or {}).get("parts") or []
-        brief = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
+        checked = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
         queries = (cand.get("groundingMetadata") or {}).get("webSearchQueries") or []
 
+        required_headers = ("Fundamental Analysis", "Thesis Validation", "Investment Summary")
+        if (
+            checked
+            and len(checked) >= len(draft_report) * 0.5
+            and all(h.lower() in checked.lower() for h in required_headers)
+        ):
+            print(
+                f"Fact-check pass ({GEMINI_FACT_CHECK_MODEL}) for {ticker}: "
+                f"draft={len(draft_report)} chars -> checked={len(checked)} chars, "
+                f"search_queries={queries}",
+                flush=True,
+            )
+            return checked
+
         print(
-            f"Web verification brief ({GEMINI_FACT_CHECK_MODEL}) for {ticker}: "
-            f"{len(brief)} chars, search_queries={queries}",
+            f"WARNING: Fact-check output for {ticker} failed sanity check "
+            f"(checked={len(checked)} chars, search_queries={queries}); using original draft.",
             flush=True,
         )
-        return brief
+        return draft_report
     except Exception as fc_err:
         print(
-            f"WARNING: Web verification brief failed for {ticker}: {fc_err} — proceeding with stockDB data only.",
+            f"WARNING: Fact-check pass failed for {ticker}: {fc_err} — using original draft.",
             flush=True,
         )
-        return ""
+        return draft_report
 
 
 @bot.command(name="research")
@@ -193,29 +216,9 @@ async def research(ctx, ticker: str):
             )
             return
 
-        # Step 1: Run a concise live web-grounded verification brief BEFORE drafting
-        web_brief = ""
-        if FACT_CHECK_ENABLED and GEMINI_API_KEY:
-            await msg.edit(content=f"🔎 Verifying latest filings, earnings & deals for **{ticker}**...")
-            web_brief = await fetch_web_verification_brief(ticker)
-
-        combined_data = db_data
-        if web_brief:
-            combined_data = (
-                "LIVE WEB VERIFICATION BRIEF (authoritative — sourced from live Google Search / "
-                "official press releases & filings; if this contradicts the Alpha Vantage stockDB "
-                "data below on latest quarterly EPS, company-reported FCF, M&A closing/financing status, "
-                "exchange, or 52-week high/low, TRUST THIS BRIEF and do not repeat stale/incorrect numbers):\n"
-                f"{web_brief}\n\n"
-                "---\n"
-                f"{db_data}"
-            )
-
         # Inject data into prompt
         prompt = prompt_template.replace("{TICKER}", ticker)
-        prompt = prompt.replace("{FINVIZ_DATA}", combined_data)
-
-        await msg.edit(content=f"✍️ Writing equity research report for **{ticker}**...")
+        prompt = prompt.replace("{FINVIZ_DATA}", db_data)
 
         # Call the LLM: Gemini primary -> OpenRouter automatic fallback.
         if not GEMINI_API_KEY and not OPENROUTER_API_KEY:
@@ -267,6 +270,11 @@ async def research(ctx, ticker: str):
                 f"⚠️ **{ticker}**: the model hit its token limit and the report may be "
                 f"truncated. Raise OPENROUTER_MAX_TOKENS or lower OPENROUTER_REASONING_EFFORT."
             )
+
+        # Post-draft web-grounded fact-check pass before PDF generation
+        if FACT_CHECK_ENABLED and GEMINI_API_KEY:
+            await msg.edit(content=f"🔎 Fact-checking **{ticker}** report against live web data...")
+            llm_output = await fact_check_report(ticker, llm_output)
 
         # Generate PDF Bytes using generator
         await msg.edit(content=f"📄 Generating PDF report for **{ticker}**...")
