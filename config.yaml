@@ -6,7 +6,7 @@ poll_interval_weekend_seconds: 10800 # 3 hours on weekends
 warm_start: true
 
 llm:
-  # Primary: Google AI Studio (Gemini OpenAI-compatible API); key = GEMINI_API_KEY.
+  # Primary: Google AI Studio (Gemini OpenAI-compatible API); key = G_NewsFilterAPI (fallback: GEMINI_API_KEY).
   # Leave blank to skip Gemini and go straight to OpenRouter.
   gemini_model: "gemini-helium"
   # Fallback: OpenRouter (OpenAI-compatible API); key = OR_NewsFilterAPI.
@@ -104,7 +104,7 @@ cadbury_bot:
   timezone: America/New_York
   send_hour: 16                      # 24h ET wall clock
   send_minute: 30                    # 16:30 ET = regular close + 30 min
-  gemini_model: "gemini-helium"      # primary via Google AI Studio (key = GEMINI_API_KEY)
+  gemini_model: "gemini-helium"      # primary via Google AI Studio (key = G_CadburySummaryAPI -> GEMINI_API_KEY)
   model: "~deepseek/deepseek-pro-latest"  # fallback via OpenRouter (key = OR_CadburySummaryAPI);
                                           # blank ⇒ openrouter/auto, or pin a slug/preset
   # Counts reasoning + visible tokens. Reasoning/"Pro" models (GPT-5 Pro, o-series,

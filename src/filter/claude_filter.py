@@ -20,9 +20,18 @@ from src.models import NewsItem
 
 logger = logging.getLogger(__name__)
 
-# Primary: Google AI Studio (OpenAI-compatible endpoint). Key = GEMINI_API_KEY.
+# Primary: Google AI Studio (OpenAI-compatible endpoint).
+# Prefers dedicated G_NewsFilterAPI, falling back to shared GEMINI_API_KEY.
 _GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
+_GEMINI_DEDICATED_KEY_ENV_VAR = "G_NewsFilterAPI"
 _GEMINI_API_KEY_ENV_VAR = "GEMINI_API_KEY"
+
+
+def _resolve_gemini_api_key() -> str:
+    return (
+        os.environ.get(_GEMINI_DEDICATED_KEY_ENV_VAR, "").strip()
+        or os.environ.get(_GEMINI_API_KEY_ENV_VAR, "").strip()
+    )
 
 # Fallback: OpenRouter's OpenAI-compatible endpoint. Key = OR_NewsFilterAPI.
 _OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
@@ -91,7 +100,7 @@ class ClaudeFilter(Filter):
 
     def _get_gemini_client(self):
         if self._gemini_client is None:
-            api_key = os.environ.get(_GEMINI_API_KEY_ENV_VAR)
+            api_key = _resolve_gemini_api_key()
             if not api_key:
                 return None
             from openai import OpenAI
@@ -185,7 +194,7 @@ class ClaudeFilter(Filter):
         gemini_model = (getattr(self.llm, "gemini_model", "") or "").strip()
         use_gemini = (
             self._gemini_client is not None
-            or (self._client is None and bool(gemini_model) and bool(os.environ.get(_GEMINI_API_KEY_ENV_VAR)))
+            or (self._client is None and bool(gemini_model) and bool(_resolve_gemini_api_key()))
         )
         if use_gemini and gemini_model:
             g_client = self._get_gemini_client()

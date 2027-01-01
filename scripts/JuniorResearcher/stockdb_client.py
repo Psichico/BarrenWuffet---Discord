@@ -3,17 +3,20 @@ import os
 from datetime import date
 from dotenv import load_dotenv
 
-# Load local environment variables (if they exist)
-load_dotenv()
-
-from stockdb.agent_api import get_snapshot
+try:
+    from stockdb.agent_api import get_snapshot
+except ImportError:  # pragma: no cover — stockdb is installed in container/runtime
+    get_snapshot = None  # type: ignore[assignment]
 
 def fetch_db_data(ticker: str) -> str:
     """
     Fetches data from the HerkshireBathaway stockdb.
     This replaces the need for yfinance or finviz.
     """
+    load_dotenv()
     try:
+        if get_snapshot is None:
+            raise ImportError("stockdb package is not installed")
         # get_snapshot defaults to today's date
         # explicitly enabling ingest_if_missing and refresh_if_stale
         # Widened news window (90 days / up to 1000 items) so catalysts like the
@@ -56,3 +59,44 @@ def fetch_db_data(ticker: str) -> str:
         return f"No data found in stockDB for {ticker}."
     except Exception as e:
         return f"Error fetching from stockDB: {e}"
+
+
+def extract_ticker_meta(db_data: str) -> dict:
+    """Deterministically extracts cover metadata (exchange, company_name, sector)
+    from the RAW DATA JSON block already embedded in fetch_db_data() output."""
+    import json
+
+    marker = "RAW DATA (Use this for fundamental analysis):\n"
+    idx = db_data.find(marker)
+    if idx == -1:
+        return {}
+    try:
+        payload = json.loads(db_data[idx + len(marker):])
+    except (ValueError, TypeError):
+        return {}
+
+    overview = payload.get("company_overview") or {}
+    if not isinstance(overview, dict):
+        return {}
+
+    exchange = overview.get("exchange") or overview.get("Exchange")
+    company_name = (
+        overview.get("name")
+        or overview.get("company_name")
+        or overview.get("Name")
+    )
+    sector = overview.get("sector") or overview.get("Sector")
+    industry = overview.get("industry") or overview.get("Industry")
+    if sector and industry and str(industry).lower() not in str(sector).lower():
+        sector_tag = f"{sector} / {industry}"
+    else:
+        sector_tag = sector or industry
+
+    meta = {}
+    if exchange:
+        meta["exchange"] = str(exchange).strip().upper()
+    if company_name:
+        meta["company_name"] = str(company_name).strip()
+    if sector_tag:
+        meta["sector"] = str(sector_tag).strip()
+    return meta

@@ -26,7 +26,15 @@ logger = logging.getLogger(__name__)
 _FALLBACK_MAX_ROWS = 20  # hard ceiling on the raw-list fallback, whatever comes in
 
 _GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
+_GEMINI_DEDICATED_KEY_ENV_VAR = "G_CadburySummaryAPI"
 _GEMINI_API_KEY_ENV_VAR = "GEMINI_API_KEY"
+
+
+def _resolve_gemini_api_key() -> str:
+    return (
+        os.environ.get(_GEMINI_DEDICATED_KEY_ENV_VAR, "").strip()
+        or os.environ.get(_GEMINI_API_KEY_ENV_VAR, "").strip()
+    )
 
 _OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 _API_KEY_ENV_VAR = "OR_CadburySummaryAPI"
@@ -108,7 +116,7 @@ def _finish_reason(response) -> str:
 def _get_gemini_client(gemini_client):
     if gemini_client is not None:
         return gemini_client
-    api_key = os.environ.get(_GEMINI_API_KEY_ENV_VAR)
+    api_key = _resolve_gemini_api_key()
     if not api_key:
         return None
     from openai import OpenAI
@@ -187,7 +195,7 @@ def compose(cfg: CadburyConfig, items: list[dict], when, client=None,
         gemini_model = (getattr(cfg, "gemini_model", "") or "").strip()
         use_gemini = (
             gemini_client is not None
-            or (client is None and bool(gemini_model) and bool(os.environ.get(_GEMINI_API_KEY_ENV_VAR)))
+            or (client is None and bool(gemini_model) and bool(_resolve_gemini_api_key()))
         )
         if use_gemini and gemini_model:
             g_client = _get_gemini_client(gemini_client)

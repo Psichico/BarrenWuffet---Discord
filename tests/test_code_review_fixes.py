@@ -28,6 +28,7 @@ if _JR_DIR not in sys.path:
     sys.path.insert(0, _JR_DIR)
 from pdfgenerator.generator import (  # noqa: E402
     _classify_rating_text,
+    build_html_report_text,
     parse_markdown_to_html,
     parse_report_data,
 )
@@ -67,6 +68,48 @@ def test_conclusion_heading_still_ends_investment_summary():
     data = parse_report_data(report)
     assert "Bullet 1" in data["investment_summary_md"]
     assert "Trailing boilerplate" not in data["investment_summary_md"]
+
+
+def test_split_current_and_expected_price_promoted_to_cover_metrics():
+    report = (
+        "## 5. Investment Summary\n"
+        "- **Mispriced AI Bellwether:** Trading at 8.17x forward P/E.\n"
+        "- **Final Recommendation:** Buy\n"
+        "- **Confidence Level:** Medium\n"
+        "- **Expected Timeframe:** 10–12 Months\n"
+        "- **Current Stock Price:** $136.67\n"
+        "- **Expected Stock Price (10–12 Months):** $195.00 *(Implies +42.7% upside; conservative relative to Wall Street's $223.88 consensus target)*\n"
+    )
+    data = parse_report_data(report)
+    assert data["current_price"] == "$136.67"
+    assert data["target_price"] == "$195.00"
+    assert data["upside_text"] == "+42.7% upside"
+    assert "Current Stock Price" not in data["investment_summary_md"]
+    assert "Expected Stock Price" not in data["investment_summary_md"]
+
+    rendered = build_html_report_text({"market_report": report}, "NVDA")
+    assert 'class="metrics-strip"' in rendered
+    assert "Current Price" in rendered
+    assert "$136.67" in rendered
+    assert "Expected Price" in rendered
+    assert "$195.00" in rendered
+    assert "Implied Upside" in rendered
+    assert "+42.7%" in rendered
+
+
+def test_combined_price_target_and_computed_upside():
+    report = (
+        "## 5. Investment Summary\n"
+        "- **Final Recommendation:** Buy\n"
+        "- **Expected Timeframe:** 12 Months\n"
+        "- **Current Stock Price vs. Expected Stock Price (10-12 Months):** $100.00 (Dec 30, 2026 close) vs. $125.00\n"
+    )
+    data = parse_report_data(report)
+    assert data["current_price"] == "$100.00"
+    assert data["price_as_of"] == "Dec 30, 2026 close"
+    assert data["target_price"] == "$125.00"
+    assert data["upside_text"] == "+25.0% upside"
+    assert "Current Stock Price" not in data["investment_summary_md"]
 
 
 # --- Finding #16: HTML sanitization -----------------------------------------

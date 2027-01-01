@@ -15,20 +15,40 @@ root_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fil
 sys.path.insert(0, root_dir)
 
 # Import pdfgenerator from the current directory
-from pdfgenerator.generator import generate_pdf_report_bytes
-from stockdb_client import fetch_db_data
+from pdfgenerator.generator import generate_pdf_from_spec_bytes, generate_pdf_report_bytes
+from pdfgenerator.report_agent import build_report_spec_async
+from stockdb_client import extract_ticker_meta, fetch_db_data
 
 load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 load_dotenv() # Load root .env for discord token if needed
 
 TOKEN = os.getenv("DISCORD_BOT_TOKEN")
-# Primary LLM: Google AI Studio (Gemini OpenAI-compatible API).
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+# Stage 1 (Research Draft): Google AI Studio primary -> OpenRouter fallback.
+# Dedicated keys preferred; shared GEMINI_API_KEY remains a clean fallback.
+GEMINI_API_KEY = (
+    os.getenv("G_JuniorResearcherAPI", "").strip()
+    or os.getenv("GEMINI_API_KEY", "").strip()
+    or None
+)
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-4-neon").strip() or "gemini-4-neon"
-# Step-2 web-grounded fact-checker (uses Google Search grounding via Gemini REST API).
+# Stage 2 (Web-grounded Fact-Checker): Google AI Studio (Google Search) primary
+# -> OpenRouter web-search plugin fallback (OR_FactCheckerAPI).
 FACT_CHECK_ENABLED = os.getenv("FACT_CHECK_ENABLED", "1").strip() != "0"
+GEMINI_FACT_CHECK_API_KEY = (
+    os.getenv("G_FactCheckerAPI", "").strip()
+    or os.getenv("GEMINI_API_KEY", "").strip()
+    or None
+)
 GEMINI_FACT_CHECK_MODEL = os.getenv("GEMINI_FACT_CHECK_MODEL", "gemini-helium").strip() or "gemini-helium"
-# Fallback LLM: OpenRouter (OpenAI-compatible API).
+OPENROUTER_FACT_CHECK_API_KEY = os.getenv("OR_FactCheckerAPI", "").strip() or None
+OPENROUTER_FACT_CHECK_MODEL = (
+    os.getenv("OPENROUTER_FACT_CHECK_MODEL", "~deepseek/deepseek-v4-flash-latest").strip()
+    or "~deepseek/deepseek-v4-flash-latest"
+)
+# Stage 3 (Report-Builder Agent): OpenRouter primary (OR_ReportBuilderAPI)
+# -> Google AI Studio secondary (G_ReportBuilderAPI).
+REPORT_BUILDER_ENABLED = os.getenv("REPORT_BUILDER_ENABLED", "1").strip() != "0"
+# Fallback LLM for Stage 1: OpenRouter (OpenAI-compatible API).
 OPENROUTER_API_KEY = os.getenv("OR_JuniorResearcherAPI")
 # Fallback model on OpenRouter (slug, alias, or "@preset/<name>").
 OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "~deepseek/deepseek-pro-latest").strip() or "~deepseek/deepseek-pro-latest"
@@ -82,30 +102,25 @@ async def find_recent_report(channel, ticker: str):
 
 async def fact_check_report(ticker: str, draft_report: str) -> str:
     """
-    Runs a post-draft, web-grounded fact-check pass using Gemini + Google Search
-    grounding right before PDF generation. Performs surgical factual fixes
-    (latest GAAP/non-GAAP EPS, company-reported FCF, M&A closing/financing
-    status, exchange, 52-week high/low) while preserving the draft's depth,
-    structure, and numbers. Falls back cleanly to `draft_report` on any error.
+    Runs a post-draft, web-grounded fact-check pass right before PDF generation.
+    Primary: Gemini REST + Google Search grounding (`G_FactCheckerAPI` -> `GEMINI_API_KEY`).
+    Fallback: OpenRouter + web plugin (`OR_FactCheckerAPI`).
+    Falls back cleanly to `draft_report` on any error.
     """
-    if not FACT_CHECK_ENABLED or not GEMINI_API_KEY:
+    if not FACT_CHECK_ENABLED or (not GEMINI_FACT_CHECK_API_KEY and not OPENROUTER_FACT_CHECK_API_KEY):
         return draft_report
 
     today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    url = (
-        f"https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{GEMINI_FACT_CHECK_MODEL}:generateContent"
-    )
     system_prompt = (
-        "You are a meticulous equity research fact-checker with live Google Search access. "
-        "You MUST use Google Search to verify factual claims in the draft report against current "
+        "You are a meticulous equity research fact-checker with live web search access. "
+        "You MUST use web search to verify factual claims in the draft report against current "
         "filings, earnings releases, and press releases, then make ONLY surgical factual corrections "
         "without dropping analysis, peer comps, or introducing typos."
     )
     user_prompt = (
         f"Today's date is {today_str}. Fact-check the following equity research draft for {ticker} "
-        f"using Google Search BEFORE it is rendered to PDF.\n\n"
-        f"MANDATORY CHECKS (verify each via Google Search):\n"
+        f"using live web search BEFORE it is rendered to PDF.\n\n"
+        f"MANDATORY CHECKS (verify each via web search):\n"
         f"1. Latest reported quarter earnings: verify BOTH GAAP and non-GAAP diluted EPS vs. consensus "
         f"estimate (beat vs. miss) — do not trust stale/incorrect EPS numbers in the draft.\n"
         f"2. Latest quarter Free Cash Flow: verify company-reported FCF (note if capitalized software "
@@ -124,61 +139,121 @@ async def fact_check_report(ticker: str, draft_report: str) -> str:
         f"- Update thesis/summary bullets ONLY where directly affected by a corrected fact.\n\n"
         f"DRAFT REPORT:\n{draft_report}"
     )
-    payload = {
-        "systemInstruction": {"parts": [{"text": system_prompt}]},
-        "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-        "tools": [{"google_search": {}}],
-        "generationConfig": {
-            "temperature": 0.1,
-            "maxOutputTokens": 16000,
-        },
-    }
 
-    try:
-        async with httpx.AsyncClient(timeout=120.0) as client:
-            resp = await client.post(
-                url,
-                headers={"x-goog-api-key": GEMINI_API_KEY, "Content-Type": "application/json"},
-                json=payload,
-            )
-            resp.raise_for_status()
-            body = resp.json()
+    required_headers = ("Fundamental Analysis", "Thesis Validation", "Investment Summary")
 
-        candidates = body.get("candidates") or []
-        cand = candidates[0] if candidates else {}
-        finish_reason = (cand.get("finishReason") or "").upper()
-        parts = (cand.get("content") or {}).get("parts") or []
-        checked = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
-        queries = (cand.get("groundingMetadata") or {}).get("webSearchQueries") or []
+    def _passes_sanity(checked_text: str) -> bool:
+        return (
+            bool(checked_text)
+            and len(checked_text) >= len(draft_report) * 0.5
+            and all(h.lower() in checked_text.lower() for h in required_headers)
+        )
 
-        required_headers = ("Fundamental Analysis", "Thesis Validation", "Investment Summary")
-        if (
-            finish_reason == "STOP"
-            and checked
-            and len(checked) >= len(draft_report) * 0.5
-            and all(h.lower() in checked.lower() for h in required_headers)
-        ):
+    # 1. Primary: Google AI Studio (Gemini REST + Google Search grounding)
+    if GEMINI_FACT_CHECK_API_KEY:
+        url = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{GEMINI_FACT_CHECK_MODEL}:generateContent"
+        )
+        payload = {
+            "systemInstruction": {"parts": [{"text": system_prompt}]},
+            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+            "tools": [{"google_search": {}}],
+            "generationConfig": {
+                "temperature": 0.1,
+                "maxOutputTokens": 16000,
+            },
+        }
+        try:
+            async with httpx.AsyncClient(timeout=120.0) as client:
+                resp = await client.post(
+                    url,
+                    headers={"x-goog-api-key": GEMINI_FACT_CHECK_API_KEY, "Content-Type": "application/json"},
+                    json=payload,
+                )
+                resp.raise_for_status()
+                body = resp.json()
+
+            candidates = body.get("candidates") or []
+            cand = candidates[0] if candidates else {}
+            finish_reason = (cand.get("finishReason") or "").upper()
+            parts = (cand.get("content") or {}).get("parts") or []
+            checked = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
+            queries = (cand.get("groundingMetadata") or {}).get("webSearchQueries") or []
+
+            if finish_reason == "STOP" and _passes_sanity(checked):
+                print(
+                    f"Fact-check pass ({GEMINI_FACT_CHECK_MODEL}) for {ticker}: "
+                    f"draft={len(draft_report)} chars -> checked={len(checked)} chars, "
+                    f"finish_reason={finish_reason}, search_queries={queries}",
+                    flush=True,
+                )
+                return checked
+
             print(
-                f"Fact-check pass ({GEMINI_FACT_CHECK_MODEL}) for {ticker}: "
-                f"draft={len(draft_report)} chars -> checked={len(checked)} chars, "
-                f"finish_reason={finish_reason}, search_queries={queries}",
+                f"WARNING: Gemini fact-check output for {ticker} failed sanity check "
+                f"(finish_reason={finish_reason or 'MISSING'}, checked={len(checked)} chars, "
+                f"search_queries={queries}).",
                 flush=True,
             )
-            return checked
+        except Exception as fc_err:
+            print(
+                f"WARNING: Gemini fact-check pass failed for {ticker}: {fc_err}.",
+                flush=True,
+            )
 
-        print(
-            f"WARNING: Fact-check output for {ticker} failed sanity check "
-            f"(finish_reason={finish_reason or 'MISSING'}, checked={len(checked)} chars, "
-            f"search_queries={queries}); using original draft.",
-            flush=True,
-        )
-        return draft_report
-    except Exception as fc_err:
-        print(
-            f"WARNING: Fact-check pass failed for {ticker}: {fc_err} — using original draft.",
-            flush=True,
-        )
-        return draft_report
+    # 2. Fallback: OpenRouter with web-search plugin (`OR_FactCheckerAPI`)
+    if OPENROUTER_FACT_CHECK_API_KEY:
+        try:
+            or_payload = {
+                "model": OPENROUTER_FACT_CHECK_MODEL,
+                "temperature": 0.1,
+                "max_tokens": 16000,
+                "plugins": [{"id": "web"}],
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+            }
+            async with httpx.AsyncClient(timeout=120.0) as client:
+                resp = await client.post(
+                    "https://openrouter.ai/api/v1/chat/completions",
+                    headers={
+                        "Authorization": f"Bearer {OPENROUTER_FACT_CHECK_API_KEY}",
+                        "Content-Type": "application/json",
+                    },
+                    json=or_payload,
+                )
+                resp.raise_for_status()
+                body = resp.json()
+
+            choices = body.get("choices") or []
+            choice0 = choices[0] if choices else {}
+            finish_reason = str(choice0.get("finish_reason") or "").lower()
+            checked = ((choice0.get("message") or {}).get("content") or "").strip()
+
+            if finish_reason == "stop" and _passes_sanity(checked):
+                print(
+                    f"Fact-check fallback (OpenRouter {OPENROUTER_FACT_CHECK_MODEL}) for {ticker}: "
+                    f"draft={len(draft_report)} chars -> checked={len(checked)} chars",
+                    flush=True,
+                )
+                return checked
+
+            print(
+                f"WARNING: OpenRouter fact-check output for {ticker} failed sanity check "
+                f"(finish_reason={finish_reason or 'MISSING'}, checked={len(checked)} chars); "
+                f"using original draft.",
+                flush=True,
+            )
+        except Exception as or_err:
+            print(
+                f"WARNING: OpenRouter fact-check fallback failed for {ticker}: {or_err} — "
+                f"using original draft.",
+                flush=True,
+            )
+
+    return draft_report
 
 
 @bot.command(name="research")
@@ -283,29 +358,69 @@ async def research(ctx, ticker: str):
             )
 
         # Post-draft web-grounded fact-check pass before PDF generation
-        if FACT_CHECK_ENABLED and GEMINI_API_KEY:
+        if FACT_CHECK_ENABLED and (GEMINI_FACT_CHECK_API_KEY or OPENROUTER_FACT_CHECK_API_KEY):
             await msg.edit(content=f"🔎 Fact-checking **{ticker}** report against live web data...")
             llm_output = await fact_check_report(ticker, llm_output)
 
-        # Generate PDF Bytes using generator
+        # Step 3: Dedicated Report-Builder Agent -> institutional v2 PDF
+        # (httpx finishes and closes strictly before Playwright Chromium launches).
+        report_spec = None
+        ticker_meta = extract_ticker_meta(db_data)
+        if REPORT_BUILDER_ENABLED:
+            await msg.edit(content=f"🎨 Designing institutional PDF report for **{ticker}**...")
+            try:
+                report_spec, grounding_warnings = await build_report_spec_async(
+                    llm_output, ticker, ticker_meta=ticker_meta or None
+                )
+                if grounding_warnings:
+                    print(
+                        f"WARNING: Report-Builder grounding audit flagged "
+                        f"{len(grounding_warnings)} number(s) for {ticker}: "
+                        f"{'; '.join(grounding_warnings[:5])}",
+                        flush=True,
+                    )
+            except Exception as rb_err:
+                print(
+                    f"WARNING: Report-Builder Agent failed for {ticker}: {rb_err} — "
+                    f"falling back to legacy markdown renderer.",
+                    flush=True,
+                )
+                report_spec = None
+
+        # Generate PDF Bytes via Playwright in a worker thread
         await msg.edit(content=f"📄 Generating PDF report for **{ticker}**...")
-        
-        # The generator expects raw reports text mapped to one of its expected categories, 
-        # or it can distill the raw text itself. Passing it as 'market_report' works.
-        data = {"market_report": llm_output}
-        
-        # Run synchronous Playwright PDF generation in a thread
-        pdf_bytes = await asyncio.to_thread(generate_pdf_report_bytes, data, ticker)
-        
-        # Save both MD and PDF to local output directory
+        if report_spec is not None:
+            try:
+                pdf_bytes = await asyncio.to_thread(generate_pdf_from_spec_bytes, report_spec)
+            except Exception as v2_err:
+                print(
+                    f"WARNING: Institutional v2 PDF render failed for {ticker}: {v2_err} — "
+                    f"falling back to legacy markdown renderer.",
+                    flush=True,
+                )
+                report_spec = None
+                pdf_bytes = await asyncio.to_thread(
+                    generate_pdf_report_bytes, {"market_report": llm_output}, ticker
+                )
+        else:
+            pdf_bytes = await asyncio.to_thread(
+                generate_pdf_report_bytes, {"market_report": llm_output}, ticker
+            )
+
+        # Save MD, ReportSpec JSON (when used), and PDF to local output directory
         dt_str = datetime.now().strftime("%Y%m%d_%H%M%S")
         report_dir = os.path.join(root_dir, "output", "reports", f"{ticker}_{dt_str}")
         os.makedirs(report_dir, exist_ok=True)
-        
+
         md_path = os.path.join(report_dir, f"{ticker}_Research_Report.md")
         with open(md_path, "w", encoding="utf-8") as f:
             f.write(llm_output)
-            
+
+        if report_spec is not None:
+            spec_path = os.path.join(report_dir, f"{ticker}_ReportSpec.json")
+            with open(spec_path, "w", encoding="utf-8") as f:
+                f.write(report_spec.model_dump_json(indent=2))
+
         pdf_path = os.path.join(report_dir, f"{ticker}_Research_Report.pdf")
         with open(pdf_path, "wb") as f:
             f.write(pdf_bytes)

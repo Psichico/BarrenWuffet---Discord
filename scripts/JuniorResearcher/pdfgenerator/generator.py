@@ -1,5 +1,6 @@
 import html as html_lib
 import re
+import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -438,35 +439,130 @@ def _parse_confidence(raw_text: str):
     return val.strip().title() if len(val) <= 20 else val.strip(), ""
 
 
-def _parse_price_target(raw_text: str):
-    """Extracts (current_price, price_as_of, target_price, upside_text) if present."""
-    match = re.search(
-        r"(?:^|\n)\s*(?:[-*•]\s*)?(?:\d+\.\s*)?\*{0,2}Current\s+Stock\s+Price\s+vs\.?\s+Expected\s+Stock\s+Price[^:]*:?\*{0,2}\s*(.*?)$",
-        raw_text,
-        re.MULTILINE | re.IGNORECASE,
-    )
-    if not match:
-        return "", "", "", ""
+_COMBINED_PRICE_LINE_RE = re.compile(
+    r"(?:^|\n)\s*(?:[-*•◦]\s*)?(?:\d+\.\s*)?\*{0,2}"
+    r"Current(?:\s+Stock)?\s+Price\s+vs\.?\s+Expected(?:\s+Stock)?\s+Price[^:\n]*:?\*{0,2}\s*(.*?)$",
+    re.MULTILINE | re.IGNORECASE,
+)
 
-    val = _strip_markdown(match.group(1))
-    prices = re.findall(r"\$[\d,]+(?:\.\d+)?", val)
-    current_price = prices[0] if len(prices) >= 1 else ""
-    target_price = prices[1] if len(prices) >= 2 else ""
+_CURRENT_PRICE_LINE_RE = re.compile(
+    r"(?:^|\n)\s*(?:[-*•◦]\s*)?(?:\d+\.\s*)?\*{0,2}"
+    r"Current(?:\s+Stock)?\s+Price(?:\s*\([^)]*\))?\*{0,2}\s*:\s*(.*?)$",
+    re.MULTILINE | re.IGNORECASE,
+)
 
-    # Capture optional "(NYSE Dec 30, 2026 close)" after current price
-    as_of = ""
-    if current_price:
-        as_of_match = re.search(re.escape(current_price) + r"\s*\(([^)]+)\)", val)
-        if as_of_match:
-            as_of = as_of_match.group(1).strip()
+_EXPECTED_PRICE_LINE_RE = re.compile(
+    r"(?:^|\n)\s*(?:[-*•◦]\s*)?(?:\d+\.\s*)?\*{0,2}"
+    r"(?:Expected(?:\s+Stock)?\s+Price(?:\s*\([^)]*\))?"
+    r"|(?:10\s*[-–—]\s*12|12)\s*[- ]?Months?\s+(?:Price\s+Target|Target\s+Price|Expected\s+(?:Stock\s+)?Price)"
+    r"|(?:Price\s+Target|Target\s+Price)(?:\s*\([^)]*\))?)"
+    r"\*{0,2}\s*:\s*(.*?)$",
+    re.MULTILINE | re.IGNORECASE,
+)
 
-    # Capture upside/downside percentage e.g. "(+23.6% upside)" or "-12.5% downside"
-    upside = ""
-    upside_match = re.search(r"([+\-−]?\d+(?:\.\d+)?%\s*(?:upside|downside)?)", val, re.IGNORECASE)
-    if upside_match:
-        upside = upside_match.group(1).strip()
+_UPSIDE_LINE_RE = re.compile(
+    r"(?:^|\n)\s*(?:[-*•◦]\s*)?(?:\d+\.\s*)?\*{0,2}"
+    r"(?:Implied\s+)?(?:Upside|Downside)(?:\s*/\s*(?:Upside|Downside))?\*{0,2}\s*:\s*(.*?)$",
+    re.MULTILINE | re.IGNORECASE,
+)
 
-    return current_price, as_of, target_price, upside
+
+def _compute_upside(current_price: str, target_price: str) -> str:
+    """Computes implied upside/downside percentage from two dollar price strings."""
+    try:
+        cur = float(current_price.replace("$", "").replace(",", ""))
+        tgt = float(target_price.replace("$", "").replace(",", ""))
+        if cur <= 0:
+            return ""
+        pct = (tgt - cur) / cur * 100.0
+        sign = "+" if pct >= 0 else ""
+        direction = "upside" if pct >= 0 else "downside"
+        return f"{sign}{pct:.1f}% {direction}"
+    except ValueError:
+        return ""
+
+
+def _extract_as_of(val: str, price: str) -> str:
+    """Extracts an optional parenthetical date/exchange note right after a price."""
+    if not price:
+        return ""
+    as_of_match = re.search(re.escape(price) + r"\s*\(([^)]+)\)", val)
+    if not as_of_match:
+        return ""
+    note = as_of_match.group(1).strip()
+    if re.search(r"\b(?:upside|downside|implies)\b", note, re.IGNORECASE):
+        return ""
+    return note
+
+
+def _parse_price_target(raw_text: str, summary_text: str = ""):
+    """Extracts (current_price, price_as_of, target_price, upside_text) if present.
+    Supports both a combined 'Current Stock Price vs. Expected Stock Price' line
+    and separate 'Current Stock Price:' / 'Expected Stock Price:' (or Price Target) lines.
+    Prefers matches inside summary_text when provided."""
+    candidates = [t for t in (summary_text, raw_text) if t]
+
+    # Pass 1: Combined single line
+    for text in candidates:
+        match = _COMBINED_PRICE_LINE_RE.search(text)
+        if match:
+            val = _strip_markdown(match.group(1))
+            prices = re.findall(r"\$[\d,]+(?:\.\d+)?", val)
+            current_price = prices[0] if len(prices) >= 1 else ""
+            target_price = prices[1] if len(prices) >= 2 else ""
+            as_of = _extract_as_of(val, current_price)
+
+            upside = ""
+            upside_match = re.search(r"([+\-−]?\d+(?:\.\d+)?%\s*(?:upside|downside)?)", val, re.IGNORECASE)
+            if upside_match:
+                upside = upside_match.group(1).strip()
+            if not upside and current_price and target_price:
+                upside = _compute_upside(current_price, target_price)
+
+            if current_price or target_price:
+                return current_price, as_of, target_price, upside
+
+    # Pass 2: Separate Current Price and Expected / Target Price lines
+    for text in candidates:
+        cur_match = _CURRENT_PRICE_LINE_RE.search(text)
+        tgt_match = _EXPECTED_PRICE_LINE_RE.search(text)
+        if not cur_match and not tgt_match:
+            continue
+
+        current_price, as_of = "", ""
+        if cur_match:
+            cur_val = _strip_markdown(cur_match.group(1))
+            cur_prices = re.findall(r"\$[\d,]+(?:\.\d+)?", cur_val)
+            if cur_prices:
+                current_price = cur_prices[0]
+                as_of = _extract_as_of(cur_val, current_price)
+
+        target_price, upside = "", ""
+        if tgt_match:
+            tgt_val = _strip_markdown(tgt_match.group(1))
+            tgt_prices = re.findall(r"\$[\d,]+(?:\.\d+)?", tgt_val)
+            if tgt_prices:
+                # Always take the first price on the target line (ignore later consensus references)
+                target_price = tgt_prices[0]
+            upside_match = re.search(r"([+\-−]?\d+(?:\.\d+)?%\s*(?:upside|downside)?)", tgt_val, re.IGNORECASE)
+            if upside_match:
+                upside = upside_match.group(1).strip()
+
+        if not upside:
+            up_match = _UPSIDE_LINE_RE.search(text)
+            if up_match:
+                up_val = _strip_markdown(up_match.group(1))
+                upside_match = re.search(r"([+\-−]?\d+(?:\.\d+)?%\s*(?:upside|downside)?)", up_val, re.IGNORECASE)
+                if upside_match:
+                    upside = upside_match.group(1).strip()
+
+        if not upside and current_price and target_price:
+            upside = _compute_upside(current_price, target_price)
+
+        if current_price or target_price:
+            return current_price, as_of, target_price, upside
+
+    return "", "", "", ""
 
 
 def parse_report_data(raw_text: str) -> dict:
@@ -515,12 +611,6 @@ def parse_report_data(raw_text: str) -> dict:
             data["timeframe"] = tf
 
     data["confidence"], data["confidence_note"] = _parse_confidence(raw_text)
-    (
-        data["current_price"],
-        data["price_as_of"],
-        data["target_price"],
-        data["upside_text"],
-    ) = _parse_price_target(raw_text)
 
     # 2. Extract Sections (Lenient matching of headers)
     data["fundamentals_md"] = extract_section(
@@ -558,6 +648,12 @@ def parse_report_data(raw_text: str) -> dict:
     data["rating"], data["rating_class"] = extract_rating(
         summary_raw, raw_text, ticker=data["ticker_only"] or "UNKNOWN"
     )
+    (
+        data["current_price"],
+        data["price_as_of"],
+        data["target_price"],
+        data["upside_text"],
+    ) = _parse_price_target(raw_text, summary_text=summary_raw)
 
     # Grab a clean one-line thesis preview for the cover page (prefer Final Verdict sentence)
     verdict_line = re.search(
@@ -589,7 +685,10 @@ def parse_report_data(raw_text: str) -> dict:
         r"^\s*(?:[-*•◦]\s*)?(?:\d+\.\s*)?\*{0,2}(?:Final\s+Recommendation|Final\s+Verdict)\*{0,2}\s*:?.*$",
         r"^\s*(?:[-*•◦]\s*)?(?:\d+\.\s*)?\*{0,2}Confidence\s+Level\*{0,2}\s*:?.*$",
         r"^\s*(?:[-*•◦]\s*)?(?:\d+\.\s*)?\*{0,2}Expected\s+Timeframe\*{0,2}\s*:?.*$",
-        r"^\s*(?:[-*•◦]\s*)?(?:\d+\.\s*)?\*{0,2}Current\s+Stock\s+Price\s+vs\.?\s+Expected\s+Stock\s+Price.*$",
+        r"^\s*(?:[-*•◦]\s*)?(?:\d+\.\s*)?\*{0,2}Current(?:\s+Stock)?\s+Price\s+vs\.?\s+Expected(?:\s+Stock)?\s+Price.*$",
+        r"^\s*(?:[-*•◦]\s*)?(?:\d+\.\s*)?\*{0,2}Current(?:\s+Stock)?\s+Price(?:\s*\([^)]*\))?\*{0,2}\s*:.*$",
+        r"^\s*(?:[-*•◦]\s*)?(?:\d+\.\s*)?\*{0,2}(?:Expected(?:\s+Stock)?\s+Price(?:\s*\([^)]*\))?|(?:10\s*[-–—]\s*12|12)\s*[- ]?Months?\s+(?:Price\s+Target|Target\s+Price|Expected\s+(?:Stock\s+)?Price)|(?:Price\s+Target|Target\s+Price)(?:\s*\([^)]*\))?)\*{0,2}\s*:.*$",
+        r"^\s*(?:[-*•◦]\s*)?(?:\d+\.\s*)?\*{0,2}(?:Implied\s+)?(?:Upside|Downside)(?:\s*/\s*(?:Upside|Downside))?\*{0,2}\s*:.*$",
     ]
     summary_clean = summary_raw
     for pat in metadata_line_patterns:
@@ -613,7 +712,7 @@ def _build_metrics_strip_html(data: dict) -> str:
     if data["target_price"]:
         cells.append(
             f'<div class="metric-cell">'
-            f'<div class="metric-label">Target Price</div>'
+            f'<div class="metric-label">Expected Price</div>'
             f'<div class="metric-value">{html_lib.escape(data["target_price"])}</div>'
             f'<div class="metric-sub">{html_lib.escape(data["timeframe"])}</div>'
             f'</div>'
@@ -621,13 +720,16 @@ def _build_metrics_strip_html(data: dict) -> str:
     if data["upside_text"]:
         is_neg = "-" in data["upside_text"] or "−" in data["upside_text"] or "downside" in data["upside_text"].lower()
         val_cls = "negative" if is_neg else "positive"
-        # Split e.g. "+23.6% upside" into "+23.6%" and "Implied Upside"
+        label = "Implied Downside" if is_neg else "Implied Upside"
+        # Split e.g. "+23.6% upside" into "+23.6%" and "Upside"
         pct_match = re.match(r"^([+\-−]?\d+(?:\.\d+)?%)\s*(.*)$", data["upside_text"])
         pct_val = pct_match.group(1) if pct_match else data["upside_text"]
-        pct_sub = pct_match.group(2).strip().title() if (pct_match and pct_match.group(2).strip()) else "Implied Return"
+        if not is_neg and pct_val and not pct_val.startswith("+"):
+            pct_val = f"+{pct_val}"
+        pct_sub = "vs. Current Price"
         cells.append(
             f'<div class="metric-cell">'
-            f'<div class="metric-label">Implied Return</div>'
+            f'<div class="metric-label">{label}</div>'
             f'<div class="metric-value {val_cls}">{html_lib.escape(pct_val)}</div>'
             f'<div class="metric-sub">{html_lib.escape(pct_sub)}</div>'
             f'</div>'
@@ -709,47 +811,113 @@ def generate_pdf_report(
     Path(output_path).write_bytes(pdf_bytes)
 
 
+def _render_html_to_pdf_bytes(
+    html_content: str,
+    ticker: str,
+    debug_html_path: str | Path | None = None,
+    *,
+    tagged: bool = True,
+    outline: bool = True,
+) -> bytes:
+    """Renders HTML content to PDF via Playwright Chromium using a temporary local file:// URI
+    inside resources/ so local @font-face WOFF2/TTF files load cleanly under strict route
+    sandboxing. Awaits document.fonts.ready and closes Chromium in finally for 0 MB idle RAM."""
+    resources_root = Path(__file__).parent / "resources"
+    safe_ticker = re.sub(r"[^A-Za-z0-9_-]", "", str(ticker or "REPORT")) or "REPORT"
+    temp_html_path = (
+        resources_root
+        / f"temp_report_{safe_ticker}_{datetime.now().strftime('%Y%m%d%H%M%S%f')}_{uuid.uuid4().hex[:6]}.html"
+    )
+    temp_html_path.write_text(html_content, encoding="utf-8")
+    if debug_html_path:
+        debug_p = Path(debug_html_path)
+        debug_p.parent.mkdir(parents=True, exist_ok=True)
+        debug_p.write_text(html_content, encoding="utf-8")
+
+    file_url = temp_html_path.resolve().as_uri()
+    allowed_prefix = resources_root.resolve().as_uri().rstrip("/") + "/"
+
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(args=["--disable-dev-shm-usage"])
+            context = None
+            try:
+                context = browser.new_context()
+                page = context.new_page()
+                # Block all network requests and any file:// access outside resources_root
+                # so injected HTML cannot exfiltrate local files or phone home.
+                page.route(
+                    "**/*",
+                    lambda route: route.continue_()
+                    if route.request.url.startswith(allowed_prefix)
+                    else route.abort(),
+                )
+                page.goto(file_url, wait_until="networkidle")
+                page.evaluate("() => document.fonts.ready")
+                pdf_bytes = page.pdf(
+                    width="8.5in",
+                    height="11in",
+                    print_background=True,
+                    prefer_css_page_size=True,
+                    outline=outline,
+                    tagged=tagged,
+                )
+                return pdf_bytes
+            finally:
+                if context is not None:
+                    context.close()
+                browser.close()
+    finally:
+        if temp_html_path.exists():
+            temp_html_path.unlink()
+
+
 def generate_pdf_report_bytes(
     final_state_or_data: dict,
     ticker: str,
     config=None,
     run_metadata: dict | None = None,
 ) -> bytes:
-    """Populates HTML and prints PDF via Playwright, returning bytes."""
-    resources_root = Path(__file__).parent / "resources"
+    """Legacy fallback renderer: populates v1 HTML from raw markdown and prints PDF via Playwright."""
     html_content = build_html_report_text(
         final_state_or_data, ticker, config, run_metadata=run_metadata
     )
+    return _render_html_to_pdf_bytes(html_content, ticker)
 
-    temp_html_path = (
-        resources_root / f"temp_report_{ticker}_{datetime.now().strftime('%Y%m%d%H%M%S')}.html"
+
+def generate_pdf_from_spec_bytes(
+    spec,
+    debug_html_path: str | Path | None = None,
+    *,
+    report_date: str | None = None,
+) -> bytes:
+    """Institutional v2 renderer: renders a validated ReportSpec to tagged, bookmarked PDF bytes."""
+    from pdfgenerator.renderer import render_report_html
+
+    html_content = render_report_html(spec, report_date=report_date)
+    return _render_html_to_pdf_bytes(
+        html_content,
+        spec.cover.ticker.upper(),
+        debug_html_path=debug_html_path,
+        tagged=True,
+        outline=True,
     )
-    temp_html_path.write_text(html_content, encoding="utf-8")
-    file_url = temp_html_path.resolve().as_uri()
 
-    allowed_prefix = resources_root.resolve().as_uri().rstrip("/") + "/"
 
-    try:
-        with sync_playwright() as p:
-            browser = p.chromium.launch()
-            page = browser.new_page()
-            # Block all network requests and any file:// access outside resources_root
-            # so injected HTML cannot exfiltrate local files or phone home.
-            page.route(
-                "**/*",
-                lambda route: route.continue_()
-                if route.request.url.startswith(allowed_prefix)
-                else route.abort(),
-            )
-            page.goto(file_url, wait_until="networkidle")
-            pdf_bytes = page.pdf(
-                width="8.5in",
-                height="11in",
-                print_background=True,
-                prefer_css_page_size=True,
-            )
-            browser.close()
-            return pdf_bytes
-    finally:
-        if temp_html_path.exists():
-            temp_html_path.unlink()
+def generate_pdf_from_spec(
+    spec,
+    output_path,
+    debug_html_path: str | Path | None = None,
+    *,
+    report_date: str | None = None,
+) -> Path:
+    """Renders a validated ReportSpec and writes the resulting PDF to output_path."""
+    pdf_bytes = generate_pdf_from_spec_bytes(
+        spec,
+        debug_html_path=debug_html_path,
+        report_date=report_date,
+    )
+    out = Path(output_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(pdf_bytes)
+    return out
