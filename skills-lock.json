@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "code-review-and-quality": {
+      "commit": "abeb209c43eb9fff62ab078d48c16d8d11d6257c",
+      "computedHash": "f1e88471c13c0e5a10051db56925831cd5ac7e7a68e64e22fc4e93f2f2b5d00f",
+      "skillPath": "skills/code-review-and-quality/SKILL.md",
+      "source": "addyosmani/agent-skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
