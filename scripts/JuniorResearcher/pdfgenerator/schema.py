@@ -7,9 +7,56 @@ deterministic Jinja2 + inline-SVG HTML/PDF renderer.
 from __future__ import annotations
 
 import copy
+import functools
+import re
 from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+RATING_KEYWORDS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"\bstrong\s+buy\b|\baccumulate\b|\bbuy\b|\bbullish\b", re.IGNORECASE), "Buy"),
+    (re.compile(r"\breduce\b|\btrim\b|\bsell\b|\bbearish\b", re.IGNORECASE), "Sell"),
+    (re.compile(r"\bhold\b|\bneutral\b", re.IGNORECASE), "Hold"),
+]
+
+_VERDICT_KEYWORDS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"\bbullish\b|\bstrong\s+buy\b|\bbuy\b|\baccumulate\b", re.IGNORECASE), "BULLISH"),
+    (re.compile(r"\bbearish\b|\bstrong\s+sell\b|\bsell\b|\breduce\b|\btrim\b", re.IGNORECASE), "BEARISH"),
+    (re.compile(r"\bneutral\b|\bhold\b|\bmixed\b", re.IGNORECASE), "NEUTRAL"),
+]
+
+_NEGATION_PREFIX_RE = re.compile(
+    r"(?:\bnot(?:\s+a|\s+an)?|\bno|\bnever|\bavoid|\bdon'?t|\bdo\s+not)\s+$",
+    re.IGNORECASE,
+)
+
+
+def _classify_by_keywords(
+    text: str, keywords: list[tuple[re.Pattern[str], str]]
+) -> Optional[str]:
+    """Picks the earliest non-negated keyword match in `text`."""
+    best_label: Optional[str] = None
+    best_pos: Optional[int] = None
+    for pattern, label in keywords:
+        for m in pattern.finditer(text):
+            prefix = text[max(0, m.start() - 20):m.start()]
+            if _NEGATION_PREFIX_RE.search(prefix):
+                continue
+            if best_pos is None or m.start() < best_pos:
+                best_pos = m.start()
+                best_label = label
+    return best_label
+
+
+def classify_rating_text(text: str) -> Optional[str]:
+    """Maps a short rating phrase (e.g. 'Hold — would buy below $150') to Buy/Sell/Hold."""
+    return _classify_by_keywords(str(text or ""), RATING_KEYWORDS)
+
+
+def classify_verdict_text(text: str) -> Optional[str]:
+    """Maps a verdict phrase to BULLISH/BEARISH/NEUTRAL, respecting negation."""
+    return _classify_by_keywords(str(text or ""), _VERDICT_KEYWORDS)
 
 
 CANONICAL_BRAND_NAME = "BarrenWuffet's Research"
@@ -128,12 +175,8 @@ class CoverSpec(BaseModel):
     @field_validator("rating", mode="before")
     @classmethod
     def _normalize_rating(cls, v: Any) -> str:
-        raw = str(v or "HOLD").strip().upper()
-        if "BUY" in raw or "BULL" in raw or "ACCUMULATE" in raw:
-            return "BUY"
-        if "SELL" in raw or "BEAR" in raw or "REDUCE" in raw or "TRIM" in raw:
-            return "SELL"
-        return "HOLD"
+        label = classify_rating_text(str(v or ""))
+        return label.upper() if label else "HOLD"
 
 
 class ThesisPillar(BaseModel):
@@ -368,7 +411,6 @@ class SubsectionBlock(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    number: Optional[str] = Field(default=None, description="Subsection number like '2.1'.")
     title: str = Field(..., description="Subsection title.")
     paragraphs: list[str] = Field(
         default_factory=list,
@@ -478,12 +520,7 @@ class ThesisValidationSpec(BaseModel):
     @field_validator("verdict_sentiment", mode="before")
     @classmethod
     def _normalize_verdict(cls, v: Any) -> str:
-        raw = str(v or "NEUTRAL").strip().upper()
-        if "BULL" in raw or "BUY" in raw:
-            return "BULLISH"
-        if "BEAR" in raw or "SELL" in raw:
-            return "BEARISH"
-        return "NEUTRAL"
+        return classify_verdict_text(str(v or "")) or "NEUTRAL"
 
 
 class SectorMacroSpec(BaseModel):
@@ -658,12 +695,17 @@ def _normalize_gemini_node(node: Any) -> Any:
     return out
 
 
-def to_gemini_schema(model_cls: type[BaseModel] = ReportSpec) -> dict[str, Any]:
-    """Returns an inlined JSON Schema compatible with Gemini REST `responseJsonSchema`."""
+@functools.lru_cache(maxsize=4)
+def _cached_gemini_schema(model_cls: type[BaseModel]) -> dict[str, Any]:
     raw = model_cls.model_json_schema()
     defs = raw.get("$defs", {})
     inlined = _resolve_refs(raw, defs)
     return _normalize_gemini_node(inlined)
+
+
+def to_gemini_schema(model_cls: type[BaseModel] = ReportSpec) -> dict[str, Any]:
+    """Returns an inlined JSON Schema compatible with Gemini REST `responseJsonSchema`."""
+    return copy.deepcopy(_cached_gemini_schema(model_cls))
 
 
 def _normalize_openrouter_node(node: Any) -> Any:
@@ -699,9 +741,14 @@ def _normalize_openrouter_node(node: Any) -> Any:
     return out
 
 
-def to_openrouter_schema(model_cls: type[BaseModel] = ReportSpec) -> dict[str, Any]:
-    """Returns an inlined strict JSON Schema compatible with OpenRouter `json_schema` mode."""
+@functools.lru_cache(maxsize=4)
+def _cached_openrouter_schema(model_cls: type[BaseModel]) -> dict[str, Any]:
     raw = model_cls.model_json_schema()
     defs = raw.get("$defs", {})
     inlined = _resolve_refs(raw, defs)
     return _normalize_openrouter_node(inlined)
+
+
+def to_openrouter_schema(model_cls: type[BaseModel] = ReportSpec) -> dict[str, Any]:
+    """Returns an inlined strict JSON Schema compatible with OpenRouter `json_schema` mode."""
+    return copy.deepcopy(_cached_openrouter_schema(model_cls))

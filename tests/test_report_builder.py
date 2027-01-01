@@ -22,6 +22,8 @@ from pdfgenerator.charts import (  # noqa: E402
     render_peer_valuation_svg,
 )
 from pdfgenerator.renderer import (  # noqa: E402
+    _normalize_financial_table_columns,
+    _normalize_footnotes,
     format_prose_html,
     render_report_html,
     typographic_quotes,
@@ -31,6 +33,7 @@ from pdfgenerator.report_agent import (  # noqa: E402
     _apply_ticker_meta_and_defaults,
     _provider_order,
     build_report_spec,
+    build_report_spec_async,
     load_provider_config,
     verify_numbers_in_source,
 )
@@ -175,7 +178,6 @@ def _sample_nvda_spec() -> ReportSpec:
             ),
             subsections=[
                 SubsectionBlock(
-                    number="2.1",
                     title="Revenue Growth & Margin Trends",
                     paragraphs=[
                         "Q3 FY27 revenue reached **$115.84B** (exceeding a $460B annualized run-rate), with GAAP diluted EPS of $2.70 (+108% YoY) and non-GAAP EPS of $2.68 (+8.5% beat vs. $2.47 consensus)."
@@ -739,3 +741,154 @@ def test_cli_fallback_to_legacy_renderer_on_agent_failure(tmp_path, monkeypatch)
     assert rc == 0
     assert out_pdf.exists()
     assert out_pdf.read_bytes().startswith(b"%PDF-")
+
+
+# --- 8. Code-review regression tests ----------------------------------------
+
+def test_cover_rating_and_verdict_respect_negation_and_earliest_keyword():
+    assert CoverSpec(ticker="NVDA", rating="Hold — would buy below $150").rating == "HOLD"
+    assert CoverSpec(ticker="NVDA", rating="Not a buy — Sell on rallies").rating == "SELL"
+    assert CoverSpec(ticker="NVDA", rating="Sell (do not hold)").rating == "SELL"
+
+    tv_neutral = ThesisValidationSpec(
+        verdict_sentiment="Neutral — not bullish yet", verdict_rationale="Mixed signals."
+    )
+    assert tv_neutral.verdict_sentiment == "NEUTRAL"
+
+    tv_bear = ThesisValidationSpec(
+        verdict_sentiment="Not bullish; bearish near term", verdict_rationale="Margin pressure."
+    )
+    assert tv_bear.verdict_sentiment == "BEARISH"
+
+
+def test_balance_sheet_backfill_scales_m_vs_b_units_accurately():
+    spec = _sample_nvda_spec()
+    bs = spec.fundamentals.balance_sheet_visual
+    assert bs is not None
+    bs.unit = "$B"
+    bs.cash_value = None
+    bs.cash_display = "$97.73B"
+    bs.debt_value = None
+    bs.debt_display = "$850M"
+
+    updated = _apply_ticker_meta_and_defaults(spec, "NVDA")
+    assert updated.fundamentals.balance_sheet_visual is not None
+    assert updated.fundamentals.balance_sheet_visual.cash_value == pytest.approx(97.73)
+    assert updated.fundamentals.balance_sheet_visual.debt_value == pytest.approx(0.85)
+    svg = render_balance_sheet_svg(updated.fundamentals.balance_sheet_visual)
+    assert "NET CASH" in svg
+    assert "NET DEBT" not in svg
+
+
+def test_deterministic_price_target_backfill_from_md_text():
+    spec = _sample_nvda_spec()
+    spec.cover.current_price = None
+    spec.cover.target_price = None
+    spec.cover.price_as_of = None
+    spec.cover.implied_upside = None
+
+    md = (
+        "## 5. Investment Summary\n"
+        "- **Current Stock Price:** $136.67 (Dec 31, 2026 close)\n"
+        "- **Expected Stock Price (10–12 Months):** $195.00\n"
+    )
+    updated = _apply_ticker_meta_and_defaults(spec, "NVDA", md_text=md)
+    assert updated.cover.current_price == "$136.67"
+    assert updated.cover.target_price == "$195.00"
+    assert updated.cover.price_as_of == "Dec 31, 2026 close"
+    assert updated.cover.implied_upside == "+42.7%"
+
+
+def test_build_report_spec_async_downgrades_reasoning_and_strict_without_redundant_retry(monkeypatch):
+    import asyncio
+
+    seen: list[tuple[str, str, bool]] = []
+    sample_json = _sample_nvda_spec().model_dump_json()
+
+    class _FakeResp:
+        def __init__(self, status_code: int, payload=None, text: str = ""):
+            self.status_code = status_code
+            self._payload = payload or {}
+            self.text = text
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                req = httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions")
+                raise httpx.HTTPStatusError("err", request=req, response=self)
+
+        def json(self):
+            return self._payload
+
+    class _AsyncRetryClient:
+        def __init__(self, timeout=None):
+            self.timeout = timeout
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            model = json["model"]
+            fmt = json["response_format"]["type"]
+            disable_rsn = "reasoning" in json
+            seen.append((model, fmt, disable_rsn))
+            # Reject reasoning-disable first, then reject strict json_schema, then succeed
+            if disable_rsn:
+                return _FakeResp(400, text="This model requires reasoning to remain enabled.")
+            if fmt == "json_schema":
+                return _FakeResp(400, text="json_schema strict mode not supported")
+            return _FakeResp(200, {"choices": [{"message": {"content": sample_json}}]})
+
+    monkeypatch.setattr(httpx, "AsyncClient", _AsyncRetryClient)
+    cfg = ProviderConfig(
+        enabled=True,
+        primary_provider="openrouter",
+        gemini_api_key="",
+        gemini_model="gemini-helium",
+        openrouter_api_key="or-key",
+        openrouter_model="test/free-reasoning:free",
+        timeout_seconds=35.0,
+    )
+    spec, _warnings = asyncio.run(
+        build_report_spec_async("NVDA $136.67 $195.00", "NVDA", config=cfg)
+    )
+    assert spec.cover.ticker == "NVDA"
+    # Exactly 3 attempts (never re-enables disable_reasoning after it was rejected)
+    assert seen == [
+        ("test/free-reasoning:free", "json_schema", True),
+        ("test/free-reasoning:free", "json_schema", False),
+        ("test/free-reasoning:free", "json_object", False),
+    ]
+
+
+def test_renderer_normalizes_columns_footnotes_and_strips_css_newlines():
+    spec = _sample_nvda_spec()
+    assert spec.fundamentals.financial_table is not None
+    spec.fundamentals.financial_table.columns = ["/period", "/metric", "FY26", "Q3 FY27", "TTM"]
+    assert _normalize_financial_table_columns(spec) == ["metric", "FY26", "Q3 FY27", "TTM"]
+
+    spec.closing.footnotes = [
+        FootnoteItem(ref=",", text="First note"),
+        FootnoteItem(ref="2.", text="Second note"),
+    ]
+    assert _normalize_footnotes(spec.closing.footnotes) == [
+        {"ref": "1", "text": "First note"},
+        {"ref": "2", "text": "Second note"},
+    ]
+
+    spec.cover.report_date = "31 DEC 2026\n} body { display: none; }"
+    html = render_report_html(spec)
+    top_right = re.search(r"@top-right\s*\{[^}]*content:\s*\"([^\"]*)\"", html)
+    assert top_right is not None
+    assert "\n" not in top_right.group(1)
+    assert "\r" not in top_right.group(1)
+
+
+def test_report_builder_enabled_flag_handles_false_off_and_no(monkeypatch):
+    for val in ("0", "false", "False", "no", "off"):
+        monkeypatch.setenv("REPORT_BUILDER_ENABLED", val)
+        assert load_provider_config().enabled is False
+    monkeypatch.setenv("REPORT_BUILDER_ENABLED", "1")
+    assert load_provider_config().enabled is True

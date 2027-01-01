@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import re
+import time
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -292,6 +293,40 @@ def _parse_dollar(val: Optional[str]) -> Optional[float]:
         return None
 
 
+_UNIT_SCALE: dict[str, float] = {
+    "K": 1e3,
+    "M": 1e6,
+    "B": 1e9,
+    "T": 1e12,
+}
+
+
+def _parse_scaled_dollar(val: Optional[str], target_unit: str) -> Optional[float]:
+    """Parses a formatted currency string (e.g. '$850M', '$97.73B') and scales it
+    into `target_unit` (e.g. '$B' -> 0.85, 97.73). Returns None if unparseable."""
+    if not val:
+        return None
+    m = re.search(r"([+\-−]?)\s*\$?\s*([\d,]+(?:\.\d+)?)\s*([KMBTkmb]?)\b", str(val))
+    if not m:
+        return None
+    try:
+        num = float(m.group(2).replace(",", ""))
+    except ValueError:
+        return None
+    if m.group(1) in ("-", "−"):
+        num = -num
+
+    src_suffix = m.group(3).upper()
+    tgt_match = re.search(r"([KMBT])", str(target_unit or "").upper())
+    tgt_suffix = tgt_match.group(1) if tgt_match else ""
+
+    if src_suffix and tgt_suffix:
+        return round(num * (_UNIT_SCALE[src_suffix] / _UNIT_SCALE[tgt_suffix]), 4)
+    if src_suffix and not tgt_suffix:
+        return num * _UNIT_SCALE[src_suffix]
+    return num
+
+
 def _apply_ticker_meta_and_defaults(
     spec: ReportSpec,
     ticker: str,
@@ -350,13 +385,13 @@ def _apply_ticker_meta_and_defaults(
             sign = "+" if pct >= 0 else ""
             spec.cover.implied_upside = f"{sign}{pct:.1f}%"
 
-    # Backfill numeric cash_value / debt_value from display strings if LLM omitted floats
+    # Backfill numeric cash_value / debt_value from display strings (scaled to bs.unit)
     bs = spec.fundamentals.balance_sheet_visual
     if bs is not None:
         if bs.cash_value is None and bs.cash_display:
-            bs.cash_value = _parse_dollar(bs.cash_display)
+            bs.cash_value = _parse_scaled_dollar(bs.cash_display, bs.unit)
         if bs.debt_value is None and bs.debt_display:
-            bs.debt_value = _parse_dollar(bs.debt_display)
+            bs.debt_value = _parse_scaled_dollar(bs.debt_display, bs.unit)
 
     return spec
 
@@ -524,28 +559,68 @@ def verify_numbers_in_source(spec: ReportSpec, md_text: str) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
+def _next_openrouter_retry(
+    exc: httpx.HTTPStatusError,
+    *,
+    strict: bool,
+    disable_rsn: bool,
+    model: str,
+    ticker: str,
+) -> Optional[tuple[bool, bool]]:
+    """Computes the next (strict_schema, disable_reasoning) retry state for HTTP 400/422,
+    or returns None if this model should be abandoned without repeating rejected flags."""
+    status = exc.response.status_code if exc.response is not None else 0
+    err_body = (exc.response.text if exc.response is not None else "")[:200].lower()
+    if status in (400, 422):
+        if "reasoning" in err_body and disable_rsn:
+            logger.info(
+                "OpenRouter model %s requires reasoning enabled; retrying without reasoning disable",
+                model,
+            )
+            return (strict, False)
+        if strict:
+            logger.info(
+                "OpenRouter model %s rejected strict json_schema (HTTP %s) for %s; retrying with json_object",
+                model,
+                status,
+                ticker,
+            )
+            return (False, disable_rsn)
+    logger.warning("OpenRouter model %s failed (HTTP %s) for %s", model, status, ticker)
+    return None
+
+
+def _update_client_timeout(client: Any, remaining: float) -> None:
+    """Applies remaining deadline budget to real httpx clients without breaking test mocks."""
+    if isinstance(client, (httpx.Client, httpx.AsyncClient)):
+        client.timeout = httpx.Timeout(max(1.0, remaining))
+
+
 def _call_openrouter_sync(
     cfg: ProviderConfig,
     user_prompt: str,
     ticker: str,
 ) -> ReportSpec:
-    """Calls OpenRouter across configured comma-separated models, validating
-    ReportSpec inside the loop so malformed JSON or 429s seamlessly fall over
-    to the next model, and downgrading strict json_schema -> json_object or
-    removing reasoning-disable when a :free endpoint returns HTTP 400/422."""
+    """Calls OpenRouter across configured comma-separated models within `cfg.timeout_seconds`,
+    validating ReportSpec inside the loop and downgrading strict json_schema / reasoning-disable
+    when a :free endpoint returns HTTP 400/422."""
     models = _parse_openrouter_models(cfg.openrouter_model)
     last_err: Optional[Exception] = None
+    deadline = time.monotonic() + max(1.0, cfg.timeout_seconds)
+
     with httpx.Client(timeout=cfg.timeout_seconds) as client:
         for model in models:
-            attempts = [(True, True), (False, True), (True, False)]
-            seen_attempts: set[tuple[bool, bool]] = set()
-            idx = 0
-            while idx < len(attempts):
-                strict, disable_rsn = attempts[idx]
-                idx += 1
-                if (strict, disable_rsn) in seen_attempts:
-                    continue
-                seen_attempts.add((strict, disable_rsn))
+            state: Optional[tuple[bool, bool]] = (True, True)
+            seen_states: set[tuple[bool, bool]] = set()
+            while state is not None and state not in seen_states:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.5:
+                    raise TimeoutError(
+                        f"OpenRouter deadline ({cfg.timeout_seconds:.1f}s) exhausted for {ticker}"
+                    )
+                _update_client_timeout(client, remaining)
+                strict, disable_rsn = state
+                seen_states.add(state)
                 url, headers, payload = _build_openrouter_request(
                     cfg,
                     user_prompt,
@@ -567,30 +642,10 @@ def _call_openrouter_sync(
                     )
                     return spec
                 except httpx.HTTPStatusError as exc:
-                    status = exc.response.status_code if exc.response is not None else 0
-                    err_body = (exc.response.text if exc.response is not None else "")[:200].lower()
                     last_err = exc
-                    if status in (400, 422):
-                        if "reasoning" in err_body and disable_rsn:
-                            logger.info(
-                                "OpenRouter model %s requires reasoning enabled; retrying without reasoning disable",
-                                model,
-                            )
-                            # Jump directly to (strict, False)
-                            attempts.insert(idx, (strict, False))
-                            continue
-                        if strict:
-                            logger.info(
-                                "OpenRouter model %s rejected strict json_schema (HTTP %s) for %s; retrying with json_object",
-                                model,
-                                status,
-                                ticker,
-                            )
-                            continue
-                    logger.warning(
-                        "OpenRouter model %s failed (HTTP %s) for %s", model, status, ticker
+                    state = _next_openrouter_retry(
+                        exc, strict=strict, disable_rsn=disable_rsn, model=model, ticker=ticker
                     )
-                    break
                 except Exception as exc:
                     last_err = exc
                     logger.warning("OpenRouter model %s failed for %s: %s", model, ticker, exc)
@@ -606,17 +661,21 @@ async def _call_openrouter_async(
     """Async counterpart to _call_openrouter_sync; closes AsyncClient before returning."""
     models = _parse_openrouter_models(cfg.openrouter_model)
     last_err: Optional[Exception] = None
+    deadline = time.monotonic() + max(1.0, cfg.timeout_seconds)
+
     async with httpx.AsyncClient(timeout=cfg.timeout_seconds) as client:
         for model in models:
-            attempts = [(True, True), (False, True), (True, False)]
-            seen_attempts: set[tuple[bool, bool]] = set()
-            idx = 0
-            while idx < len(attempts):
-                strict, disable_rsn = attempts[idx]
-                idx += 1
-                if (strict, disable_rsn) in seen_attempts:
-                    continue
-                seen_attempts.add((strict, disable_rsn))
+            state: Optional[tuple[bool, bool]] = (True, True)
+            seen_states: set[tuple[bool, bool]] = set()
+            while state is not None and state not in seen_states:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.5:
+                    raise TimeoutError(
+                        f"OpenRouter deadline ({cfg.timeout_seconds:.1f}s) exhausted for {ticker}"
+                    )
+                _update_client_timeout(client, remaining)
+                strict, disable_rsn = state
+                seen_states.add(state)
                 url, headers, payload = _build_openrouter_request(
                     cfg,
                     user_prompt,
@@ -638,29 +697,10 @@ async def _call_openrouter_async(
                     )
                     return spec
                 except httpx.HTTPStatusError as exc:
-                    status = exc.response.status_code if exc.response is not None else 0
-                    err_body = (exc.response.text if exc.response is not None else "")[:200].lower()
                     last_err = exc
-                    if status in (400, 422):
-                        if "reasoning" in err_body and disable_rsn:
-                            logger.info(
-                                "OpenRouter model %s requires reasoning enabled; retrying without reasoning disable",
-                                model,
-                            )
-                            attempts.insert(idx, (strict, False))
-                            continue
-                        if strict:
-                            logger.info(
-                                "OpenRouter model %s rejected strict json_schema (HTTP %s) for %s; retrying with json_object",
-                                model,
-                                status,
-                                ticker,
-                            )
-                            continue
-                    logger.warning(
-                        "OpenRouter model %s failed (HTTP %s) for %s", model, status, ticker
+                    state = _next_openrouter_retry(
+                        exc, strict=strict, disable_rsn=disable_rsn, model=model, ticker=ticker
                     )
-                    break
                 except Exception as exc:
                     last_err = exc
                     logger.warning("OpenRouter model %s failed for %s: %s", model, ticker, exc)

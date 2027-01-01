@@ -22,7 +22,7 @@ class SeenStore:
     - ``seen(id, first_seen)``: per-item id dedupe, checked forever (no TTL
       lookup window — only `prune()` ages it out on a schedule).
     - ``story_seen(story_key, last_seen)``: per-story content dedupe (see
-      CLAUDE.md §10) — catches the same real-world event arriving via a
+      README.md) — catches the same real-world event arriving via a
       different source/id in a different poll cycle, checked within a
       rolling window via `has_recent_story()`.
 

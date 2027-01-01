@@ -8,12 +8,10 @@ import markdown
 from bs4 import BeautifulSoup, NavigableString, Tag
 from playwright.sync_api import sync_playwright
 
-
-_RATING_KEYWORDS = [
-    (re.compile(r"\bstrong\s+buy\b|\baccumulate\b|\bbuy\b|\bbullish\b", re.IGNORECASE), "Buy"),
-    (re.compile(r"\breduce\b|\btrim\b|\bsell\b|\bbearish\b", re.IGNORECASE), "Sell"),
-    (re.compile(r"\bhold\b|\bneutral\b", re.IGNORECASE), "Hold"),
-]
+from pdfgenerator.schema import (
+    RATING_KEYWORDS as _RATING_KEYWORDS,
+    classify_rating_text as _classify_rating_text,
+)
 
 
 def _strip_markdown(text: str) -> str:
@@ -330,28 +328,6 @@ def extract_section(text: str, start_header: str, next_header: str | None = None
     if match:
         return _clean_section_md(match.group(1))
     return ""
-
-
-_NEGATION_PREFIX_RE = re.compile(
-    r"(?:\bnot(?:\s+a|\s+an)?|\bno|\bnever|\bavoid|\bdon'?t|\bdo\s+not)\s+$",
-    re.IGNORECASE,
-)
-
-
-def _classify_rating_text(text: str):
-    """Maps a short rating phrase (e.g. 'Strong Buy', 'Hold — would buy below $150')
-    to Buy/Sell/Hold by picking the earliest non-negated rating keyword."""
-    best_label = None
-    best_pos = None
-    for pattern, label in _RATING_KEYWORDS:
-        for m in pattern.finditer(text):
-            prefix = text[max(0, m.start() - 20):m.start()]
-            if _NEGATION_PREFIX_RE.search(prefix):
-                continue
-            if best_pos is None or m.start() < best_pos:
-                best_pos = m.start()
-                best_label = label
-    return best_label
 
 
 def extract_rating(summary_text: str, raw_text: str, ticker: str = "UNKNOWN"):

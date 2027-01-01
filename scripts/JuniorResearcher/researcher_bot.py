@@ -16,7 +16,7 @@ sys.path.insert(0, root_dir)
 
 # Import pdfgenerator from the current directory
 from pdfgenerator.generator import generate_pdf_from_spec_bytes, generate_pdf_report_bytes
-from pdfgenerator.report_agent import build_report_spec_async
+from pdfgenerator.report_agent import build_report_spec_async, load_provider_config
 from stockdb_client import extract_ticker_meta, fetch_db_data
 
 load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
@@ -47,7 +47,7 @@ OPENROUTER_FACT_CHECK_MODEL = (
 )
 # Stage 3 (Report-Builder Agent): OpenRouter primary (OR_ReportBuilderAPI)
 # -> Google AI Studio secondary (G_ReportBuilderAPI).
-REPORT_BUILDER_ENABLED = os.getenv("REPORT_BUILDER_ENABLED", "1").strip() != "0"
+REPORT_BUILDER_ENABLED = load_provider_config().enabled
 # Fallback LLM for Stage 1: OpenRouter (OpenAI-compatible API).
 OPENROUTER_API_KEY = os.getenv("OR_JuniorResearcherAPI")
 # Fallback model on OpenRouter (slug, alias, or "@preset/<name>").
@@ -366,7 +366,7 @@ async def research(ctx, ticker: str):
         # (httpx finishes and closes strictly before Playwright Chromium launches).
         report_spec = None
         ticker_meta = extract_ticker_meta(db_data)
-        if REPORT_BUILDER_ENABLED:
+        if load_provider_config().enabled:
             await msg.edit(content=f"🎨 Designing institutional PDF report for **{ticker}**...")
             try:
                 report_spec, grounding_warnings = await build_report_spec_async(

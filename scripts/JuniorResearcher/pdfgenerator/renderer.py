@@ -7,6 +7,7 @@ styled N/A pills, and strict HTML escaping).
 
 from __future__ import annotations
 
+import functools
 import html as html_lib
 import re
 from datetime import datetime
@@ -263,6 +264,8 @@ def _normalize_financial_table_columns(spec: ReportSpec) -> list[str]:
         while len(cleaned) < expected:
             cleaned.append(f"Period {len(cleaned)}")
     return cleaned
+
+
 def _normalize_footnotes(raw_footnotes) -> list[dict[str, str]]:
     """Normalizes footnote refs to clean alphanumeric strings (fixing stray ',' or blank refs)."""
     out: list[dict[str, str]] = []
@@ -274,9 +277,24 @@ def _normalize_footnotes(raw_footnotes) -> list[dict[str, str]]:
         if text_clean:
             out.append({"ref": ref_clean, "text": text_clean})
     return out
-def _create_jinja_env(resources_dir: Path = RESOURCES_DIR) -> Environment:
+
+
+def _sanitize_css_string(text: str) -> str:
+    """Strips quotes, backslashes, angle brackets, and control/newline chars for CSS content literals."""
+    cleaned = re.sub(r"[\r\n\x00-\x1f]+", " ", str(text or ""))
+    return (
+        cleaned.replace('"', "'")
+        .replace("\\", "")
+        .replace("<", "")
+        .replace(">", "")
+        .strip()
+    )
+
+
+@functools.lru_cache(maxsize=4)
+def _cached_jinja_env(resolved_dir: str) -> Environment:
     env = Environment(
-        loader=FileSystemLoader(str(resources_dir)),
+        loader=FileSystemLoader(resolved_dir),
         autoescape=select_autoescape(["html", "xml"]),
         trim_blocks=True,
         lstrip_blocks=True,
@@ -285,6 +303,10 @@ def _create_jinja_env(resources_dir: Path = RESOURCES_DIR) -> Environment:
     env.filters["cell"] = format_cell_html
     env.filters["typo"] = format_plain_text
     return env
+
+
+def _create_jinja_env(resources_dir: Path = RESOURCES_DIR) -> Environment:
+    return _cached_jinja_env(str(Path(resources_dir).resolve()))
 
 
 def render_report_html(
@@ -306,14 +328,8 @@ def render_report_html(
     eyebrow_identity, hero_title, ticker_with_ex = _build_cover_identity(spec)
 
     # Safe CSS string literals for @page margin boxes (HTML entities are NOT decoded inside CSS content:"...")
-    running_header_right = (
-        f"{ticker_with_ex}  ·  {date_display}"
-        .replace('"', "'")
-        .replace("\\", "")
-        .replace("<", "")
-        .replace(">", "")
-    )
-    css_brand_upper = Markup(CANONICAL_BRAND_UPPER.replace('"', "'").replace("\\", ""))
+    running_header_right = _sanitize_css_string(f"{ticker_with_ex}  ·  {date_display}")
+    css_brand_upper = Markup(_sanitize_css_string(CANONICAL_BRAND_UPPER))
     css_running_header_right = Markup(running_header_right)
 
     doc_title_entity = (

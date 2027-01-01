@@ -308,7 +308,7 @@ class ClaudeFilter(Filter):
         # by SeenStore.has_recent_story() (src/dedupe.py) within its 24h
         # window. If that's observed in practice, the fix is to make the key
         # more specific (or add a fuzzy match) rather than reverting to
-        # id-only dedupe — see the plan history / CLAUDE.md §12.
+        # id-only dedupe — see README.md (Engineering Invariants).
         story_key = str(obj.get("story_key", "") or "").strip().lower()
         if story_key:
             item.meta["story_key"] = story_key
