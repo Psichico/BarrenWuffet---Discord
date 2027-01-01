@@ -460,31 +460,45 @@ def _extract_numeric_values(text: str) -> list[tuple[str, float]]:
 
 
 def _collect_source_numbers(md_text: str) -> set[float]:
-    """Builds a normalized set of numeric values present in md_text (including unit conversions)."""
+    """Builds a set of *signed* numeric values present in md_text (including unit conversions).
+
+    Signs are preserved so that a negative source figure (e.g. ``-$500M`` FCF) cannot
+    silently ground a positive ReportSpec value (``$500M``).
+    """
     nums: set[float] = set()
     for _raw, val in _extract_numeric_values(md_text):
         nums.add(val)
-        nums.add(abs(val))
         # Support M <-> B and B <-> T scale conversions (e.g. $43,777M <-> $43.78B)
         if abs(val) >= 100.0:
             nums.add(val / 1000.0)
-            nums.add(abs(val) / 1000.0)
         if 0 < abs(val) < 1000.0:
             nums.add(val * 1000.0)
-            nums.add(abs(val) * 1000.0)
     return nums
 
 
 def _is_number_grounded(val: float, source_nums: set[float], derived_nums: set[float]) -> bool:
-    """Checks whether `val` matches any source or allowed derived number within rounding tolerance."""
-    candidates = source_nums | derived_nums
-    if not candidates:
+    """Checks whether `val` matches any source or allowed derived number within rounding tolerance.
+
+    Sign rules for source numbers:
+    - Same sign always matches.
+    - A *negative* spec value may match a positive source magnitude, because prose
+      routinely expresses negatives without a minus sign ("declined 5%", "a loss of
+      $2B", accounting "($500M)").
+    - A *positive* spec value never matches a negative-only source figure (sign flip).
+    Derived numbers are computed by us, so they match on magnitude.
+    """
+    if not source_nums and not derived_nums:
         return False
     av = abs(val)
     # Relative + 1-decimal rounding tolerance (e.g. 43.78 -> 43.8, 97.73 -> 97.7, 81.03 -> 81.0)
     tol = max(0.06, av * 0.006)
-    for src in candidates:
-        if abs(val - src) <= tol or abs(av - abs(src)) <= tol:
+    for src in source_nums:
+        if abs(val - src) <= tol:
+            return True
+        if val < 0 and src > 0 and abs(av - src) <= tol:
+            return True
+    for d in derived_nums:
+        if abs(av - abs(d)) <= tol:
             return True
     return False
 

@@ -401,6 +401,24 @@ def test_verify_numbers_in_source_passes_grounded_and_flags_hallucinations():
     assert any("288.5" in w for w in warnings)
 
 
+def test_verify_numbers_in_source_catches_sign_flips():
+    spec = _sample_nvda_spec()
+    spec.cover.key_stats[0].value = "$500M"
+    # Source only has a NEGATIVE $500M -> positive $500M in the spec is a sign flip.
+    warnings = verify_numbers_in_source(spec, "Free cash flow was -$500M this year.")
+    assert any("cover.key_stats[0]" in w for w in warnings)
+
+    # Negative spec value grounded by prose magnitude ("declined") is allowed.
+    spec.cover.key_stats[0].value = "-5.2%"
+    warnings = verify_numbers_in_source(spec, "Revenue declined 5.2% year over year.")
+    assert not any("cover.key_stats[0]" in w for w in warnings)
+
+    # Matching negative sign on both sides is allowed.
+    spec.cover.key_stats[0].value = "-$500M"
+    warnings = verify_numbers_in_source(spec, "Free cash flow was -$500M this year.")
+    assert not any("cover.key_stats[0]" in w for w in warnings)
+
+
 # --- 3. Dedicated API keys, provider routing & timeout failover -------------
 
 def test_provider_config_prefers_dedicated_keys_and_routing(monkeypatch):

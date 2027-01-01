@@ -18,6 +18,7 @@ sys.path.insert(0, root_dir)
 from pdfgenerator.generator import generate_pdf_from_spec_bytes, generate_pdf_report_bytes
 from pdfgenerator.report_agent import build_report_spec_async, load_provider_config
 from stockdb_client import extract_ticker_meta, fetch_db_data
+from bot_helpers import InFlightTickers, prune_report_archive
 
 load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 load_dotenv() # Load root .env for discord token if needed
@@ -55,6 +56,16 @@ OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "~deepseek/deepseek-pro-latest"
 # low|medium|high|minimal for reasoning models; "" / unset ⇒ don't send it.
 REASONING_EFFORT = os.getenv("OPENROUTER_REASONING_EFFORT", "").strip().lower()
 REPORT_CACHE_DAYS = float(os.getenv("REPORT_CACHE_DAYS", "3"))
+# How many report folders to keep under output/reports/ (oldest pruned first).
+# 0 disables local archiving entirely (the PDF is still posted to Discord).
+REPORT_ARCHIVE_KEEP = max(0, int(os.getenv("REPORT_ARCHIVE_KEEP", "20")))
+
+# Only one headless Chromium render at a time: each launch costs ~250-400 MB RSS
+# on a 1 GB e2-micro shared with Postgres and news-bot.
+_PDF_RENDER_SEMAPHORE = asyncio.Semaphore(1)
+# Tickers currently being researched, so duplicate `!research X` requests don't
+# run the whole LLM + render pipeline twice.
+_IN_FLIGHT_TICKERS = InFlightTickers()
 
 # Initialize Discord Bot
 intents = discord.Intents.default()
@@ -261,6 +272,20 @@ async def research(ctx, ticker: str):
     """Researches a stock ticker using an LLM and generates a PDF report."""
     ticker = ticker.upper()
 
+    # try_acquire has no await inside, so this is race-free on the event loop.
+    if not _IN_FLIGHT_TICKERS.try_acquire(ticker):
+        await ctx.reply(
+            f"⏳ **{ticker}** is already being researched — hang tight, the report "
+            f"will be posted here shortly."
+        )
+        return
+    try:
+        await _run_research(ctx, ticker)
+    finally:
+        _IN_FLIGHT_TICKERS.release(ticker)
+
+
+async def _run_research(ctx, ticker: str):
     cached_message = await find_recent_report(ctx.channel, ticker)
     if cached_message:
         await cached_message.reply(
@@ -365,6 +390,7 @@ async def research(ctx, ticker: str):
         # Step 3: Dedicated Report-Builder Agent -> institutional v2 PDF
         # (httpx finishes and closes strictly before Playwright Chromium launches).
         report_spec = None
+        grounding_warnings: list[str] = []
         ticker_meta = extract_ticker_meta(db_data)
         if load_provider_config().enabled:
             await msg.edit(content=f"🎨 Designing institutional PDF report for **{ticker}**...")
@@ -387,50 +413,71 @@ async def research(ctx, ticker: str):
                 )
                 report_spec = None
 
-        # Generate PDF Bytes via Playwright in a worker thread
-        await msg.edit(content=f"📄 Generating PDF report for **{ticker}**...")
-        if report_spec is not None:
-            try:
-                pdf_bytes = await asyncio.to_thread(generate_pdf_from_spec_bytes, report_spec)
-            except Exception as v2_err:
-                print(
-                    f"WARNING: Institutional v2 PDF render failed for {ticker}: {v2_err} — "
-                    f"falling back to legacy markdown renderer.",
-                    flush=True,
-                )
-                report_spec = None
+        # Generate PDF Bytes via Playwright in a worker thread, one render at a time.
+        if _PDF_RENDER_SEMAPHORE.locked():
+            await msg.edit(
+                content=f"⏳ Another report is rendering — **{ticker}** is queued and will start next..."
+            )
+        async with _PDF_RENDER_SEMAPHORE:
+            await msg.edit(content=f"📄 Generating PDF report for **{ticker}**...")
+            if report_spec is not None:
+                try:
+                    pdf_bytes = await asyncio.to_thread(generate_pdf_from_spec_bytes, report_spec)
+                except Exception as v2_err:
+                    print(
+                        f"WARNING: Institutional v2 PDF render failed for {ticker}: {v2_err} — "
+                        f"falling back to legacy markdown renderer.",
+                        flush=True,
+                    )
+                    report_spec = None
+                    pdf_bytes = await asyncio.to_thread(
+                        generate_pdf_report_bytes, {"market_report": llm_output}, ticker
+                    )
+            else:
                 pdf_bytes = await asyncio.to_thread(
                     generate_pdf_report_bytes, {"market_report": llm_output}, ticker
                 )
-        else:
-            pdf_bytes = await asyncio.to_thread(
-                generate_pdf_report_bytes, {"market_report": llm_output}, ticker
-            )
+
+        # The legacy renderer prints the fact-checked draft verbatim, so grounding
+        # warnings only apply when the v2 ReportSpec was actually rendered.
+        if report_spec is None:
+            grounding_warnings = []
 
         # Save MD, ReportSpec JSON (when used), and PDF to local output directory
-        dt_str = datetime.now().strftime("%Y%m%d_%H%M%S")
-        report_dir = os.path.join(root_dir, "output", "reports", f"{ticker}_{dt_str}")
-        os.makedirs(report_dir, exist_ok=True)
+        if REPORT_ARCHIVE_KEEP > 0:
+            reports_root = os.path.join(root_dir, "output", "reports")
+            dt_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+            report_dir = os.path.join(reports_root, f"{ticker}_{dt_str}")
+            os.makedirs(report_dir, exist_ok=True)
 
-        md_path = os.path.join(report_dir, f"{ticker}_Research_Report.md")
-        with open(md_path, "w", encoding="utf-8") as f:
-            f.write(llm_output)
+            md_path = os.path.join(report_dir, f"{ticker}_Research_Report.md")
+            with open(md_path, "w", encoding="utf-8") as f:
+                f.write(llm_output)
 
-        if report_spec is not None:
-            spec_path = os.path.join(report_dir, f"{ticker}_ReportSpec.json")
-            with open(spec_path, "w", encoding="utf-8") as f:
-                f.write(report_spec.model_dump_json(indent=2))
+            if report_spec is not None:
+                spec_path = os.path.join(report_dir, f"{ticker}_ReportSpec.json")
+                with open(spec_path, "w", encoding="utf-8") as f:
+                    f.write(report_spec.model_dump_json(indent=2))
 
-        pdf_path = os.path.join(report_dir, f"{ticker}_Research_Report.pdf")
-        with open(pdf_path, "wb") as f:
-            f.write(pdf_bytes)
-            
-        print(f"Saved {ticker} reports to {report_dir}", flush=True)
-        
+            pdf_path = os.path.join(report_dir, f"{ticker}_Research_Report.pdf")
+            with open(pdf_path, "wb") as f:
+                f.write(pdf_bytes)
+
+            print(f"Saved {ticker} reports to {report_dir}", flush=True)
+            prune_report_archive(reports_root, REPORT_ARCHIVE_KEEP)
+
         # Send back to Discord BEFORE deleting the status message so upload
         # errors can still edit the status message to inform the user.
         pdf_file = discord.File(fp=io.BytesIO(pdf_bytes), filename=_report_filename(ticker))
-        await ctx.send(content=f"✅ Here is your research report for **{ticker}**:", file=pdf_file)
+        content = f"✅ Here is your research report for **{ticker}**:"
+        if grounding_warnings:
+            n = len(grounding_warnings)
+            content += (
+                f"\n⚠️ {n} figure{'s' if n != 1 else ''} in this PDF couldn't be matched "
+                f"to the research draft (possible sign flip or invented number) — "
+                f"double-check key numbers before relying on them."
+            )
+        await ctx.send(content=content, file=pdf_file)
         try:
             await msg.delete()
         except discord.HTTPException:
