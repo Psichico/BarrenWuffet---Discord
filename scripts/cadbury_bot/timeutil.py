@@ -9,6 +9,9 @@ wall-clock minute (16:30 ET), so it needs real DST handling — hence ``zoneinfo
 from __future__ import annotations
 
 import datetime as _dt
+import logging
+
+logger = logging.getLogger(__name__)
 
 try:  # stdlib since 3.9; tzdata package supplies the database where the OS lacks it
     from zoneinfo import ZoneInfo
@@ -18,11 +21,19 @@ except ImportError:  # pragma: no cover - Python < 3.9 only
 
 def _tz(timezone: str):
     if ZoneInfo is None:  # pragma: no cover
-        # Last-resort fallback: fixed UTC-4. Better than crashing.
+        logger.warning(
+            "cadbury_bot: zoneinfo unavailable; falling back to fixed UTC-4 for %r",
+            timezone,
+        )
         return _dt.timezone(_dt.timedelta(hours=-4))
     try:
         return ZoneInfo(timezone)
-    except Exception:  # pragma: no cover - bad tz name / missing tzdata
+    except Exception as exc:  # pragma: no cover - bad tz name / missing tzdata
+        logger.warning(
+            "cadbury_bot: could not resolve timezone %r (%s); falling back to fixed UTC-4",
+            timezone,
+            exc,
+        )
         return _dt.timezone(_dt.timedelta(hours=-4))
 
 

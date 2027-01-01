@@ -1,2 +1,12 @@
-git+https://github.com/Psichico/HirkshireBathaway---Database.git#egg=stockdb
-markdown
+# Pinned runtime dependencies for junior-researcher-bot (!research + PDF pipeline)
+beautifulsoup4==4.15.0
+discord.py==2.7.1
+httpx==0.28.1
+Jinja2==3.1.6
+markdown==3.10.3
+MarkupSafe==3.0.3
+openai==2.51.0
+playwright==1.61.0
+pydantic==2.13.4
+python-dotenv==1.2.2
+stockdb @ git+https://github.com/Psichico/HirkshireBathaway---Database.git@088b350768f6064c95a8c10f9ede69ad0d9fc162

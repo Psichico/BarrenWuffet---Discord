@@ -1,16 +1,20 @@
+import json
+
 from dotenv import load_dotenv
+
+load_dotenv()
 
 try:
     from stockdb.agent_api import get_snapshot
 except ImportError:  # pragma: no cover — stockdb is installed in container/runtime
     get_snapshot = None  # type: ignore[assignment]
 
+
 def fetch_db_data(ticker: str) -> str:
     """
     Fetches data from the HerkshireBathaway stockdb.
     This replaces the need for yfinance or finviz.
     """
-    load_dotenv()
     try:
         if get_snapshot is None:
             raise ImportError("stockdb package is not installed")
@@ -25,8 +29,6 @@ def fetch_db_data(ticker: str) -> str:
             # We want to give the LLM the summary text AND the raw fundamentals/company data
             # so it doesn't hallucinate missing data (like Q4 2026 revenue).
             summary = snapshot.get("summary_text", "")
-
-            import json
 
             # Compact news items so a 90-day window doesn't blow up the prompt,
             # while keeping short summaries on the 20 newest items so recent
@@ -61,8 +63,6 @@ def fetch_db_data(ticker: str) -> str:
 def extract_ticker_meta(db_data: str) -> dict:
     """Deterministically extracts cover metadata (exchange, company_name, sector)
     from the RAW DATA JSON block already embedded in fetch_db_data() output."""
-    import json
-
     marker = "RAW DATA (Use this for fundamental analysis):\n"
     idx = db_data.find(marker)
     if idx == -1:

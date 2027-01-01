@@ -132,9 +132,22 @@ class CadburyStore:
         )
         return int(cur.fetchone()[0])
 
-    def last_sent_at(self) -> "str | None":
-        """UTC ISO timestamp of the most recent successful recap send, or None."""
-        cur = self._conn.execute("SELECT MAX(sent_at) FROM cadbury_runs")
+    def last_sent_at(self, before_day: "str | None" = None) -> "str | None":
+        """UTC ISO timestamp of the latest prior calendar day's send, or None.
+
+        Scoping to ``day < before_day`` guarantees that backfilling an older
+        day via ``--date YYYY-MM-DD --force`` or re-sending today via ``--force``
+        never corrupts the steady-state watermark.
+        """
+        if before_day is not None:
+            cur = self._conn.execute(
+                "SELECT sent_at FROM cadbury_runs WHERE day < ? ORDER BY day DESC LIMIT 1",
+                (before_day,),
+            )
+        else:
+            cur = self._conn.execute(
+                "SELECT sent_at FROM cadbury_runs ORDER BY day DESC LIMIT 1"
+            )
         row = cur.fetchone()
         return row[0] if row and row[0] else None
 

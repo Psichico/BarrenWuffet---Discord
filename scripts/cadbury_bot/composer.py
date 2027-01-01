@@ -39,6 +39,8 @@ def _resolve_gemini_api_key() -> str:
 _OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 _API_KEY_ENV_VAR = "OR_CadburySummaryAPI"
 _DEFAULT_MODEL = "openrouter/auto"  # used when cfg.model is blank
+_LLM_TIMEOUT_SECONDS = 60.0
+_LLM_MAX_RETRIES = 1
 
 _SYSTEM_TEMPLATE = """\
 {intro}
@@ -124,17 +126,24 @@ def _get_gemini_client(gemini_client):
     return OpenAI(
         base_url=_GEMINI_BASE_URL,
         api_key=api_key,
+        timeout=_LLM_TIMEOUT_SECONDS,
+        max_retries=_LLM_MAX_RETRIES,
     )
 
 
 def _get_client(client):
     if client is not None:
         return client
+    api_key = os.environ.get(_API_KEY_ENV_VAR, "").strip()
+    if not api_key:
+        raise RuntimeError(f"{_API_KEY_ENV_VAR} is not set")
     from openai import OpenAI  # lazy: SDK/key not needed until first send
 
     return OpenAI(
         base_url=_OPENROUTER_BASE_URL,
-        api_key=os.environ.get(_API_KEY_ENV_VAR),
+        api_key=api_key,
+        timeout=_LLM_TIMEOUT_SECONDS,
+        max_retries=_LLM_MAX_RETRIES,
     )
 
 
@@ -208,7 +217,7 @@ def compose(cfg: CadburyConfig, items: list[dict], when, client=None,
                         gemini_model, e
                     )
 
-        if client is None and use_gemini and not os.environ.get(_API_KEY_ENV_VAR):
+        if client is None and use_gemini and not os.environ.get(_API_KEY_ENV_VAR, "").strip():
             raise RuntimeError(f"{_API_KEY_ENV_VAR} not set for OpenRouter fallback")
 
         return _call_recap(

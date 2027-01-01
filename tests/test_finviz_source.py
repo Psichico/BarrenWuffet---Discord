@@ -21,7 +21,6 @@ def test_parses_csv_into_news_items(monkeypatch):
     monkeypatch.setattr(finviz_mod.requests, "get",
                         lambda *a, **k: _FakeResp(CSV_FIXTURE))
     # No sleeping between requests in tests.
-    monkeypatch.setattr(finviz_mod.time, "sleep", lambda *_: None)
 
     # Single-ticker watchlist so we hit the export path once.
     src = FinvizNewsSource(watchlist=["NVDA"], max_items_per_fetch=50)
@@ -48,7 +47,6 @@ def test_auth_failure_returns_empty(monkeypatch):
     monkeypatch.setenv("FINVIZ_AUTH_TOKEN", "tok")
     monkeypatch.setattr(finviz_mod.requests, "get",
                         lambda *a, **k: _FakeResp("nope", status_code=403))
-    monkeypatch.setattr(finviz_mod.time, "sleep", lambda *_: None)
     src = FinvizNewsSource(watchlist=["NVDA"])
     assert src.fetch() == []
 
@@ -57,7 +55,6 @@ def test_html_login_page_treated_as_auth_failure(monkeypatch):
     monkeypatch.setenv("FINVIZ_AUTH_TOKEN", "tok")
     monkeypatch.setattr(finviz_mod.requests, "get",
                         lambda *a, **k: _FakeResp("<!DOCTYPE html><html>login</html>"))
-    monkeypatch.setattr(finviz_mod.time, "sleep", lambda *_: None)
     src = FinvizNewsSource(watchlist=["NVDA"])
     assert src.fetch() == []
 
@@ -72,7 +69,6 @@ def test_pid_omitted_when_watchlist_only_unset(monkeypatch):
         return _FakeResp(CSV_FIXTURE)
 
     monkeypatch.setattr(finviz_mod.requests, "get", fake_get)
-    monkeypatch.setattr(finviz_mod.time, "sleep", lambda *_: None)
 
     src = FinvizNewsSource(pid="12345", watchlist=[], max_items_per_fetch=50)
     src.fetch()
@@ -90,7 +86,6 @@ def test_pid_included_when_watchlist_only_enabled(monkeypatch):
         return _FakeResp(CSV_FIXTURE)
 
     monkeypatch.setattr(finviz_mod.requests, "get", fake_get)
-    monkeypatch.setattr(finviz_mod.time, "sleep", lambda *_: None)
 
     src = FinvizNewsSource(pid="12345", watchlist=[], max_items_per_fetch=50)
     src.fetch()
@@ -105,7 +100,6 @@ def test_network_error_returns_empty(monkeypatch):
         raise finviz_mod.requests.RequestException("down")
 
     monkeypatch.setattr(finviz_mod.requests, "get", boom)
-    monkeypatch.setattr(finviz_mod.time, "sleep", lambda *_: None)
     src = FinvizNewsSource(watchlist=["NVDA"])
     assert src.fetch() == []
 
@@ -121,7 +115,6 @@ def test_malformed_csv_row_with_extra_columns_does_not_abort_feed(monkeypatch):
     monkeypatch.setenv("FINVIZ_AUTH_TOKEN", "tok")
     monkeypatch.setattr(finviz_mod.requests, "get",
                         lambda *a, **k: _FakeResp(bad_csv))
-    monkeypatch.setattr(finviz_mod.time, "sleep", lambda *_: None)
 
     src = FinvizNewsSource(watchlist=["NVDA"])
     items = src.fetch()

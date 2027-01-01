@@ -17,7 +17,6 @@ import io
 import logging
 import os
 import re
-import time
 from datetime import datetime
 from typing import Optional
 from zoneinfo import ZoneInfo
@@ -71,7 +70,6 @@ class FinvizNewsSource(Source):
         mode: str = "news_export",
         max_items_per_fetch: Optional[int] = None,
         request_timeout: float = 15.0,
-        polite_sleep: float = 0.5,
         v: Optional[str] = None,
         c: Optional[str] = None,
         pid: Optional[str] = None,
@@ -81,7 +79,6 @@ class FinvizNewsSource(Source):
         self.mode = mode
         self.max_items = max_items_per_fetch
         self.request_timeout = request_timeout
-        self.polite_sleep = polite_sleep
         self.v = v
         self.c = c
         self.pid = pid

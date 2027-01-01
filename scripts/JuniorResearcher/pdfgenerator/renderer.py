@@ -18,6 +18,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 from markupsafe import Markup
 
 from pdfgenerator.charts import render_balance_sheet_svg, render_peer_valuation_svg
+from pdfgenerator.sanitize import sanitize_css_string as _sanitize_css_string
 from pdfgenerator.schema import (
     CANONICAL_BRAND_NAME,
     CANONICAL_BRAND_UPPER,
@@ -382,18 +383,6 @@ def _format_title_date(raw_date: str) -> str:
     return re.sub(r"[A-Za-z]+", lambda m: m.group(0).capitalize(), s)
 
 
-def _sanitize_css_string(text: str) -> str:
-    """Strips quotes, backslashes, angle brackets, and control/newline chars for CSS content literals."""
-    cleaned = re.sub(r"[\r\n\x00-\x1f]+", " ", str(text or ""))
-    return (
-        cleaned.replace('"', "'")
-        .replace("\\", "")
-        .replace("<", "")
-        .replace(">", "")
-        .strip()
-    )
-
-
 @functools.lru_cache(maxsize=4)
 def _cached_jinja_env(resolved_dir: str) -> Environment:
     env = Environment(
@@ -434,9 +423,8 @@ def render_report_html(
     eyebrow_identity, hero_title, ticker_with_ex = _build_cover_identity(spec)
 
     # Safe CSS string literals for @page margin boxes (HTML entities are NOT decoded inside CSS content:"...")
-    running_header_right = _sanitize_css_string(f"{ticker_with_ex}  ·  {date_display}")
     css_brand_upper = Markup(_sanitize_css_string(CANONICAL_BRAND_UPPER))
-    css_running_header_right = Markup(running_header_right)
+    css_running_header_right = Markup(_sanitize_css_string(f"{ticker_with_ex}  ·  {date_display}"))
 
     doc_title_entity = (
         f"{spec.cover.ticker} ({spec.cover.company_name})"
@@ -510,7 +498,6 @@ def render_report_html(
         eyebrow_identity=eyebrow_identity,
         hero_title=hero_title,
         ticker_with_ex=ticker_with_ex,
-        running_header_right=running_header_right,
         css_brand_upper=css_brand_upper,
         css_running_header_right=css_running_header_right,
         rating_class=_rating_css_class(spec.cover.rating),

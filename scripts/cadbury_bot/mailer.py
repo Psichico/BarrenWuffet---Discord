@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import os
 import smtplib
+import ssl
 from email.message import EmailMessage
 
 from scripts.cadbury_bot.config import CadburyConfig
@@ -54,7 +55,7 @@ class EmailMailer:
 
         try:
             with smtplib.SMTP(cfg.smtp_host, cfg.smtp_port, timeout=30) as smtp:
-                smtp.starttls()
+                smtp.starttls(context=ssl.create_default_context())
                 smtp.login(sender, password)
                 smtp.send_message(msg)
         except Exception as e:  # smtplib / socket / auth — never propagate

@@ -439,11 +439,16 @@ _NUMBER_TOKEN_RE = re.compile(
 
 
 def _extract_numeric_values(text: str) -> list[tuple[str, float]]:
-    """Extracts (raw_token, float_value) pairs from a text string."""
+    """Extracts (raw_token, float_value) pairs from a text string.
+
+    Recognizes accounting parenthesized currency negatives like ``($500M)`` or
+    ``($1.25)`` as negative values so sign-flip grounding checks cannot be bypassed.
+    """
     results: list[tuple[str, float]] = []
     if not text:
         return results
-    for m in _NUMBER_TOKEN_RE.finditer(str(text)):
+    s = str(text)
+    for m in _NUMBER_TOKEN_RE.finditer(s):
         raw_num = m.group(1)
         unit = m.group(2) or ""
         full = f"{raw_num}{unit}"
@@ -455,6 +460,17 @@ def _extract_numeric_values(text: str) -> list[tuple[str, float]]:
             continue
         if not unit and "." not in clean and 1990 <= abs(val) <= 2040:
             continue
+        # Accounting parentheses around an unsigned dollar figure, e.g. ($500M) or ($0.42)
+        if raw_num.startswith("$"):
+            left_idx = m.start() - 1
+            while left_idx >= 0 and s[left_idx] in (" ", "\t"):
+                left_idx -= 1
+            right_idx = m.end()
+            while right_idx < len(s) and s[right_idx] in (" ", "\t"):
+                right_idx += 1
+            if left_idx >= 0 and s[left_idx] == "(" and right_idx < len(s) and s[right_idx] == ")":
+                val = -abs(val)
+                full = f"({full})"
         results.append((full, val))
     return results
 
@@ -490,8 +506,10 @@ def _is_number_grounded(val: float, source_nums: set[float], derived_nums: set[f
     if not source_nums and not derived_nums:
         return False
     av = abs(val)
-    # Relative + 1-decimal rounding tolerance (e.g. 43.78 -> 43.8, 97.73 -> 97.7, 81.03 -> 81.0)
-    tol = max(0.06, av * 0.006)
+    # Relative + rounding tolerance:
+    # - For |val| >= 1.0: allow 1-decimal rounding (e.g. 43.78 -> 43.8, 97.73 -> 97.7)
+    # - For |val| < 1.0: tighten absolute floor so small ratios (e.g. 0.15x) cannot drift by 40%
+    tol = max(0.006, av * 0.02) if av < 1.0 else max(0.06, av * 0.006)
     for src in source_nums:
         if abs(val - src) <= tol:
             return True

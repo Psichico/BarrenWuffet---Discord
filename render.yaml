@@ -41,6 +41,8 @@ services:
         sync: false            # cadbury_bot recap email — sender Gmail address
       - key: GMAIL_APP_PASSWORD
         sync: false            # cadbury_bot recap email — Google App Password (2FA account)
+      - key: CADBURY_RECIPIENTS
+        sync: false            # cadbury_bot recap email — comma-separated recipient address(es)
 
   - type: worker
     name: junior-researcher-bot

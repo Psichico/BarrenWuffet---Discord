@@ -115,13 +115,16 @@ class ClaudeFilter(Filter):
 
     def _get_client(self):
         if self._client is None:
+            api_key = os.environ.get(_API_KEY_ENV_VAR, "").strip()
+            if not api_key:
+                raise RuntimeError(f"{_API_KEY_ENV_VAR} is not set")
             # Lazy import so the package imports without the SDK installed until
             # the API is wired in.
             from openai import OpenAI
 
             self._client = OpenAI(
                 base_url=_OPENROUTER_BASE_URL,
-                api_key=os.environ.get(_API_KEY_ENV_VAR),
+                api_key=api_key,
                 timeout=_LLM_TIMEOUT_SECONDS,
                 max_retries=_LLM_MAX_RETRIES,
             )
@@ -218,7 +221,7 @@ class ClaudeFilter(Filter):
         if parsed is None:
             has_openrouter = (
                 self._client is not None
-                or bool(os.environ.get(_API_KEY_ENV_VAR))
+                or bool(os.environ.get(_API_KEY_ENV_VAR, "").strip())
             )
             if not has_openrouter and use_gemini:
                 logger.error("News filter OpenRouter fallback unavailable (%s not set) — "

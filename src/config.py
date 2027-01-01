@@ -50,12 +50,6 @@ class Settings:
     sinks: dict[str, dict] = field(default_factory=dict)
     warm_start: bool = True
 
-    # Secrets pulled from env (present here for convenience; components read env
-    # directly where the plan requires it).
-    gemini_api_key: str = ""
-    openrouter_api_key: str = ""
-    finviz_auth_token: str = ""
-
 
 def load_settings(config_path: str = "config.yaml") -> Settings:
     load_dotenv()
@@ -91,7 +85,4 @@ def load_settings(config_path: str = "config.yaml") -> Settings:
         sources=raw.get("sources", {}) or {},
         sinks=raw.get("sinks", {}) or {},
         warm_start=bool(raw.get("warm_start", True)),
-        gemini_api_key=os.environ.get("GEMINI_API_KEY", ""),
-        openrouter_api_key=os.environ.get("OR_NewsFilterAPI", ""),
-        finviz_auth_token=os.environ.get("FINVIZ_AUTH_TOKEN", ""),
     )

@@ -1,12 +1,13 @@
-import os
-import discord
-from discord.ext import commands
-from openai import AsyncOpenAI
-import httpx
 import asyncio
 import io
+import os
+import traceback
 from datetime import datetime, timedelta, timezone
+import discord
+from discord.ext import commands
 from dotenv import load_dotenv
+import httpx
+from openai import AsyncOpenAI
 
 # Ensure we can import the copied pdfgenerator
 import sys
@@ -18,7 +19,15 @@ sys.path.insert(0, root_dir)
 from pdfgenerator.generator import generate_pdf_from_spec_bytes, generate_pdf_report_bytes
 from pdfgenerator.report_agent import build_report_spec_async, load_provider_config
 from stockdb_client import extract_ticker_meta, fetch_db_data
-from bot_helpers import InFlightTickers, prune_report_archive
+from bot_helpers import (
+    InFlightTickers,
+    classify_research_error,
+    extract_chat_content,
+    prune_report_archive,
+    redact_secrets,
+    safe_ticker,
+    validate_ticker,
+)
 
 load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 load_dotenv() # Load root .env for discord token if needed
@@ -46,9 +55,6 @@ OPENROUTER_FACT_CHECK_MODEL = (
     os.getenv("OPENROUTER_FACT_CHECK_MODEL", "~deepseek/deepseek-v4-flash-latest").strip()
     or "~deepseek/deepseek-v4-flash-latest"
 )
-# Stage 3 (Report-Builder Agent): OpenRouter primary (OR_ReportBuilderAPI)
-# -> Google AI Studio secondary (G_ReportBuilderAPI).
-REPORT_BUILDER_ENABLED = load_provider_config().enabled
 # Fallback LLM for Stage 1: OpenRouter (OpenAI-compatible API).
 OPENROUTER_API_KEY = os.getenv("OR_JuniorResearcherAPI")
 # Fallback model on OpenRouter (slug, alias, or "@preset/<name>").
@@ -89,10 +95,22 @@ async def on_ready():
     if GEMINI_API_KEY:
         print(f'Primary LLM: Google AI Studio ({GEMINI_MODEL}); Fallback: OpenRouter ({OPENROUTER_MODEL}).', flush=True)
     else:
-        print(f'Primary LLM: OpenRouter ({OPENROUTER_MODEL}) (GEMINI_API_KEY not set).', flush=True)
+        print(f'Primary LLM: OpenRouter ({OPENROUTER_MODEL}) (G_JuniorResearcherAPI / GEMINI_API_KEY not set).', flush=True)
+
+
+def _known_secrets() -> tuple[str | None, ...]:
+    return (
+        TOKEN,
+        GEMINI_API_KEY,
+        OPENROUTER_API_KEY,
+        GEMINI_FACT_CHECK_API_KEY,
+        OPENROUTER_FACT_CHECK_API_KEY,
+    )
+
 
 def _report_filename(ticker: str) -> str:
-    return f"{ticker}_Research_Report.pdf"
+    return f"{safe_ticker(ticker)}_Research_Report.pdf"
+
 
 async def find_recent_report(channel, ticker: str):
     """
@@ -101,6 +119,8 @@ async def find_recent_report(channel, ticker: str):
     Discord itself (rather than a local index) means it stays correct across
     restarts/redeploys with no extra persistence needed.
     """
+    if REPORT_CACHE_DAYS <= 0:
+        return None
     cutoff = datetime.now(timezone.utc) - timedelta(days=REPORT_CACHE_DAYS)
     target_filename = _report_filename(ticker).upper()
     async for message in channel.history(after=cutoff, limit=1000, oldest_first=False):
@@ -209,7 +229,8 @@ async def fact_check_report(ticker: str, draft_report: str) -> str:
             )
         except Exception as fc_err:
             print(
-                f"WARNING: Gemini fact-check pass failed for {ticker}: {fc_err}.",
+                f"WARNING: Gemini fact-check pass failed for {ticker}: "
+                f"{redact_secrets(fc_err, _known_secrets())}.",
                 flush=True,
             )
 
@@ -259,8 +280,8 @@ async def fact_check_report(ticker: str, draft_report: str) -> str:
             )
         except Exception as or_err:
             print(
-                f"WARNING: OpenRouter fact-check fallback failed for {ticker}: {or_err} — "
-                f"using original draft.",
+                f"WARNING: OpenRouter fact-check fallback failed for {ticker}: "
+                f"{redact_secrets(or_err, _known_secrets())} — using original draft.",
                 flush=True,
             )
 
@@ -270,13 +291,22 @@ async def fact_check_report(ticker: str, draft_report: str) -> str:
 @bot.command(name="research")
 async def research(ctx, ticker: str):
     """Researches a stock ticker using an LLM and generates a PDF report."""
-    ticker = ticker.upper()
+    no_mentions = discord.AllowedMentions.none()
+    validated = validate_ticker(ticker)
+    if not validated:
+        await ctx.reply(
+            "❌ Invalid ticker symbol. Please pass 1–10 characters (`A-Z`, `0-9`, `.`, `-`), e.g. `!research NVDA`.",
+            allowed_mentions=no_mentions,
+        )
+        return
+    ticker = validated
 
     # try_acquire has no await inside, so this is race-free on the event loop.
     if not _IN_FLIGHT_TICKERS.try_acquire(ticker):
         await ctx.reply(
             f"⏳ **{ticker}** is already being researched — hang tight, the report "
-            f"will be posted here shortly."
+            f"will be posted here shortly.",
+            allowed_mentions=no_mentions,
         )
         return
     try:
@@ -286,25 +316,39 @@ async def research(ctx, ticker: str):
 
 
 async def _run_research(ctx, ticker: str):
+    no_mentions = discord.AllowedMentions.none()
     cached_message = await find_recent_report(ctx.channel, ticker)
     if cached_message:
         await cached_message.reply(
             f"📄 Here you go! **{ticker}** was already researched in the last "
-            f"{REPORT_CACHE_DAYS:g} days — no need to regenerate."
+            f"{REPORT_CACHE_DAYS:g} days — no need to regenerate.",
+            allowed_mentions=no_mentions,
         )
         return
 
     default_msg = "🔍 Fetching live data, cleaning, and computing for **{ticker}**. This might take a while..."
     custom_msg = os.getenv("DISCORD_LOADING_MESSAGE", default_msg)
     msg_text = custom_msg.replace("{ticker}", ticker)
-    msg = await ctx.send(msg_text)
+    msg = await ctx.send(msg_text, allowed_mentions=no_mentions)
 
     try:
+        # Fail fast before hitting stockDB if no Stage 1 LLM key is configured,
+        # and update `msg` so the loading message is never orphaned.
+        if not GEMINI_API_KEY and not OPENROUTER_API_KEY:
+            await msg.edit(
+                content=(
+                    "❌ Configuration error: neither `G_JuniorResearcherAPI` "
+                    "(or `GEMINI_API_KEY`) nor `OR_JuniorResearcherAPI` is set."
+                ),
+                allowed_mentions=no_mentions,
+            )
+            return
+
         # Load prompt template from the same directory as the script
         prompt_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "research_prompt_input.txt")
         with open(prompt_path, "r", encoding="utf-8") as f:
             prompt_template = f.read()
-        
+
         # Fetch live data from the database without blocking Discord's event loop
         db_data = await asyncio.to_thread(fetch_db_data, ticker)
 
@@ -312,18 +356,29 @@ async def _run_research(ctx, ticker: str):
         # when stockDB has nothing for this symbol or is unreachable. Distinguish
         # DB outages from invalid tickers and log the real error.
         if db_data.startswith("Error fetching from stockDB:"):
-            print(f"ERROR: stockDB failure for {ticker}: {db_data}", flush=True)
-            await msg.delete()
+            print(
+                f"ERROR: stockDB failure for {ticker}: {redact_secrets(db_data, _known_secrets())}",
+                flush=True,
+            )
+            try:
+                await msg.delete()
+            except discord.HTTPException:
+                pass
             await ctx.reply(
                 f"⚠️ The market database is temporarily unavailable while looking up "
-                f"**{ticker}**. Please try again in a few minutes."
+                f"**{ticker}**. Please try again in a few minutes.",
+                allowed_mentions=no_mentions,
             )
             return
         if db_data.startswith("No data found in stockDB for"):
-            await msg.delete()
+            try:
+                await msg.delete()
+            except discord.HTTPException:
+                pass
             await ctx.reply(
                 f"❌ **{ticker}** doesn't look like a valid ticker to me — I couldn't find any "
-                f"market data for it. Double-check the symbol and try again."
+                f"market data for it. Double-check the symbol and try again.",
+                allowed_mentions=no_mentions,
             )
             return
 
@@ -331,17 +386,13 @@ async def _run_research(ctx, ticker: str):
         prompt = prompt_template.replace("{TICKER}", ticker)
         prompt = prompt.replace("{FINVIZ_DATA}", db_data)
 
-        # Call the LLM: Gemini primary -> OpenRouter automatic fallback.
-        if not GEMINI_API_KEY and not OPENROUTER_API_KEY:
-            await ctx.send("❌ Error: neither GEMINI_API_KEY nor OR_JuniorResearcherAPI is set.")
-            return
-
         max_tokens = int(os.getenv("OPENROUTER_MAX_TOKENS", "8000"))
         messages = [
             {"role": "system", "content": "You are a professional equity research analyst."},
             {"role": "user", "content": prompt},
         ]
-        response = None
+        llm_output: str | None = None
+        finish_reason = ""
         if GEMINI_API_KEY and GEMINI_MODEL:
             try:
                 g_kwargs = dict(
@@ -353,15 +404,20 @@ async def _run_research(ctx, ticker: str):
                 if REASONING_EFFORT:
                     g_kwargs["reasoning_effort"] = REASONING_EFFORT
                 response = await gemini_client.chat.completions.create(**g_kwargs)
-                if not (response.choices and response.choices[0].message.content):
-                    raise ValueError("empty response from Gemini")
+                llm_output, finish_reason = extract_chat_content(response, "Gemini")
             except Exception as g_err:
-                print(f"Gemini ({GEMINI_MODEL}) failed for {ticker}: {g_err} — falling back to OpenRouter")
-                response = None
+                print(
+                    f"Gemini ({GEMINI_MODEL}) failed for {ticker}: "
+                    f"{redact_secrets(g_err, _known_secrets())} — falling back to OpenRouter",
+                    flush=True,
+                )
+                llm_output = None
                 if not OPENROUTER_API_KEY:
                     raise
 
-        if response is None:
+        if llm_output is None:
+            if not OPENROUTER_API_KEY:
+                raise RuntimeError("OR_JuniorResearcherAPI is not set")
             create_kwargs = dict(
                 model=OPENROUTER_MODEL,
                 messages=messages,
@@ -373,18 +429,21 @@ async def _run_research(ctx, ticker: str):
             if REASONING_EFFORT:
                 create_kwargs["extra_body"] = {"reasoning": {"effort": REASONING_EFFORT}}
             response = await ai_client.chat.completions.create(**create_kwargs)
+            llm_output, finish_reason = extract_chat_content(response, "OpenRouter")
 
-        choice = response.choices[0]
-        llm_output = choice.message.content
-        if getattr(choice, "finish_reason", "") == "length":
+        if finish_reason == "length":
             await ctx.send(
                 f"⚠️ **{ticker}**: the model hit its token limit and the report may be "
-                f"truncated. Raise OPENROUTER_MAX_TOKENS or lower OPENROUTER_REASONING_EFFORT."
+                f"truncated. Raise OPENROUTER_MAX_TOKENS or lower OPENROUTER_REASONING_EFFORT.",
+                allowed_mentions=no_mentions,
             )
 
         # Post-draft web-grounded fact-check pass before PDF generation
         if FACT_CHECK_ENABLED and (GEMINI_FACT_CHECK_API_KEY or OPENROUTER_FACT_CHECK_API_KEY):
-            await msg.edit(content=f"🔎 Fact-checking **{ticker}** report against live web data...")
+            await msg.edit(
+                content=f"🔎 Fact-checking **{ticker}** report against live web data...",
+                allowed_mentions=no_mentions,
+            )
             llm_output = await fact_check_report(ticker, llm_output)
 
         # Step 3: Dedicated Report-Builder Agent -> institutional v2 PDF
@@ -393,7 +452,10 @@ async def _run_research(ctx, ticker: str):
         grounding_warnings: list[str] = []
         ticker_meta = extract_ticker_meta(db_data)
         if load_provider_config().enabled:
-            await msg.edit(content=f"🎨 Designing institutional PDF report for **{ticker}**...")
+            await msg.edit(
+                content=f"🎨 Designing institutional PDF report for **{ticker}**...",
+                allowed_mentions=no_mentions,
+            )
             try:
                 report_spec, grounding_warnings = await build_report_spec_async(
                     llm_output, ticker, ticker_meta=ticker_meta or None
@@ -407,8 +469,8 @@ async def _run_research(ctx, ticker: str):
                     )
             except Exception as rb_err:
                 print(
-                    f"WARNING: Report-Builder Agent failed for {ticker}: {rb_err} — "
-                    f"falling back to legacy markdown renderer.",
+                    f"WARNING: Report-Builder Agent failed for {ticker}: "
+                    f"{redact_secrets(rb_err, _known_secrets())} — falling back to legacy markdown renderer.",
                     flush=True,
                 )
                 report_spec = None
@@ -416,17 +478,21 @@ async def _run_research(ctx, ticker: str):
         # Generate PDF Bytes via Playwright in a worker thread, one render at a time.
         if _PDF_RENDER_SEMAPHORE.locked():
             await msg.edit(
-                content=f"⏳ Another report is rendering — **{ticker}** is queued and will start next..."
+                content=f"⏳ Another report is rendering — **{ticker}** is queued and will start next...",
+                allowed_mentions=no_mentions,
             )
         async with _PDF_RENDER_SEMAPHORE:
-            await msg.edit(content=f"📄 Generating PDF report for **{ticker}**...")
+            await msg.edit(
+                content=f"📄 Generating PDF report for **{ticker}**...",
+                allowed_mentions=no_mentions,
+            )
             if report_spec is not None:
                 try:
                     pdf_bytes = await asyncio.to_thread(generate_pdf_from_spec_bytes, report_spec)
                 except Exception as v2_err:
                     print(
-                        f"WARNING: Institutional v2 PDF render failed for {ticker}: {v2_err} — "
-                        f"falling back to legacy markdown renderer.",
+                        f"WARNING: Institutional v2 PDF render failed for {ticker}: "
+                        f"{redact_secrets(v2_err, _known_secrets())} — falling back to legacy markdown renderer.",
                         flush=True,
                     )
                     report_spec = None
@@ -445,21 +511,22 @@ async def _run_research(ctx, ticker: str):
 
         # Save MD, ReportSpec JSON (when used), and PDF to local output directory
         if REPORT_ARCHIVE_KEEP > 0:
+            slug = safe_ticker(ticker)
             reports_root = os.path.join(root_dir, "output", "reports")
             dt_str = datetime.now().strftime("%Y%m%d_%H%M%S")
-            report_dir = os.path.join(reports_root, f"{ticker}_{dt_str}")
+            report_dir = os.path.join(reports_root, f"{slug}_{dt_str}")
             os.makedirs(report_dir, exist_ok=True)
 
-            md_path = os.path.join(report_dir, f"{ticker}_Research_Report.md")
+            md_path = os.path.join(report_dir, f"{slug}_Research_Report.md")
             with open(md_path, "w", encoding="utf-8") as f:
                 f.write(llm_output)
 
             if report_spec is not None:
-                spec_path = os.path.join(report_dir, f"{ticker}_ReportSpec.json")
+                spec_path = os.path.join(report_dir, f"{slug}_ReportSpec.json")
                 with open(spec_path, "w", encoding="utf-8") as f:
                     f.write(report_spec.model_dump_json(indent=2))
 
-            pdf_path = os.path.join(report_dir, f"{ticker}_Research_Report.pdf")
+            pdf_path = os.path.join(report_dir, f"{slug}_Research_Report.pdf")
             with open(pdf_path, "wb") as f:
                 f.write(pdf_bytes)
 
@@ -477,19 +544,25 @@ async def _run_research(ctx, ticker: str):
                 f"to the research draft (possible sign flip or invented number) — "
                 f"double-check key numbers before relying on them."
             )
-        await ctx.send(content=content, file=pdf_file)
+        await ctx.send(content=content, file=pdf_file, allowed_mentions=no_mentions)
         try:
             await msg.delete()
         except discord.HTTPException:
             pass
 
     except Exception as e:
-        err_text = f"❌ An error occurred while researching **{ticker}**: {str(e)}"
+        print(
+            f"Error researching {ticker}:\n{redact_secrets(traceback.format_exc(), _known_secrets())}",
+            flush=True,
+        )
+        err_text = classify_research_error(e, ticker)
         try:
-            await msg.edit(content=err_text)
+            await msg.edit(content=err_text, allowed_mentions=no_mentions)
         except discord.HTTPException:
-            await ctx.send(err_text)
-        print(f"Error researching {ticker}: {e}", flush=True)
+            try:
+                await ctx.send(err_text, allowed_mentions=no_mentions)
+            except discord.HTTPException:
+                pass
 
 if __name__ == "__main__":
     if not TOKEN:

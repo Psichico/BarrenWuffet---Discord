@@ -105,16 +105,6 @@ class Orchestrator:
 
     # --- one poll ---------------------------------------------------------
 
-    def _fetch_all(self) -> list[NewsItem]:
-        all_items: list[NewsItem] = []
-        for source in self.sources:
-            try:
-                all_items += source.fetch()  # never raises by contract
-            except Exception as e:  # defensive: honor "never crash the loop"
-                logger.error("Source %s raised (contract violation): %s",
-                             getattr(source, "name", source), e)
-        return all_items
-
     def _warm_start(self) -> None:
         logger.info("Warm start: marking current items as seen WITHOUT "
                     "delivering (avoids dumping backlog to Discord).")
@@ -302,10 +292,6 @@ class Orchestrator:
                 delivered_to.append(sink.name)
         logger.info("KEPT [%s] %s -> %s", item.urgency, item.headline, delivered_to)
         return delivered_to
-
-    def _deliver(self, item: NewsItem) -> bool:
-        accepting = [s for s in self.sinks if s.accepts(item)]
-        return bool(self._deliver_to_sinks(item, accepting))
 
     # --- helpers (overridable for tests) ----------------------------------
 

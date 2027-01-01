@@ -87,7 +87,7 @@ class CadburyBot:
             _, subject, body, item_count, total = self._cached_recap
         else:
             last_sent = (
-                self.store.last_sent_at()
+                self.store.last_sent_at(before_day=day)
                 if use_since_last_run and hasattr(self.store, "last_sent_at")
                 else None
             )

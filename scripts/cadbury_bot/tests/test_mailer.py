@@ -1,3 +1,5 @@
+import ssl
+
 import scripts.cadbury_bot.mailer as mailer_mod
 from scripts.cadbury_bot.config import CadburyConfig
 from scripts.cadbury_bot.mailer import EmailMailer
@@ -9,6 +11,7 @@ class _FakeSMTP:
     def __init__(self, host, port, timeout=None):
         self.host, self.port, self.timeout = host, port, timeout
         self.started_tls = False
+        self.tls_context = None
         self.login_args = None
         self.sent = []
         _FakeSMTP.instances.append(self)
@@ -19,8 +22,9 @@ class _FakeSMTP:
     def __exit__(self, *exc):
         return False
 
-    def starttls(self):
+    def starttls(self, *, context=None):
         self.started_tls = True
+        self.tls_context = context
 
     def login(self, user, password):
         self.login_args = (user, password)
@@ -51,6 +55,10 @@ def test_send_success(monkeypatch):
     assert ok is True
     smtp = _FakeSMTP.instances[0]
     assert smtp.started_tls and smtp.login_args == ("me@gmail.com", "app-pw")
+    assert smtp.tls_context is not None
+    assert isinstance(smtp.tls_context, ssl.SSLContext)
+    assert smtp.tls_context.verify_mode == ssl.CERT_REQUIRED
+    assert smtp.tls_context.check_hostname is True
     msg = smtp.sent[0]
     assert msg["Subject"] == "Market Recap — Wed, Aug 26 2026"
     assert msg["To"] == "a@b.com, c@d.com"

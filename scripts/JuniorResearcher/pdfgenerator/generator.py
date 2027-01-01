@@ -8,6 +8,7 @@ import markdown
 from bs4 import BeautifulSoup, NavigableString, Tag
 from playwright.sync_api import sync_playwright
 
+from pdfgenerator.sanitize import sanitize_css_string
 from pdfgenerator.schema import (
     RATING_KEYWORDS as _RATING_KEYWORDS,
     classify_rating_text as _classify_rating_text,
@@ -556,7 +557,6 @@ def parse_report_data(raw_text: str) -> dict:
         "price_as_of": "",
         "target_price": "",
         "upside_text": "",
-        "one_line_thesis": "",
         "fundamentals_md": "",
         "thesis_validation_md": "",
         "sector_macro_md": "",
@@ -631,29 +631,6 @@ def parse_report_data(raw_text: str) -> dict:
         data["upside_text"],
     ) = _parse_price_target(raw_text, summary_text=summary_raw)
 
-    # Grab a clean one-line thesis preview for the cover page (prefer Final Verdict sentence)
-    verdict_line = re.search(
-        r"(?:^|\n)\s*(?:[-*•]\s*)?\*{0,2}Final\s+Verdict\*{0,2}\s*:?\s*(.*?)$",
-        data["thesis_validation_md"] or raw_text,
-        re.MULTILINE | re.IGNORECASE,
-    )
-    if verdict_line:
-        vt = _strip_markdown(verdict_line.group(1))
-        vt = re.sub(r"^(?:Bullish|Bearish|Neutral)\s*[:.\-–—]?\s*", "", vt, flags=re.IGNORECASE).strip()
-        if vt:
-            data["one_line_thesis"] = vt
-
-    if not data["one_line_thesis"] and summary_raw:
-        for line in summary_raw.splitlines():
-            s = line.strip()
-            if re.match(r"^[-*•◦]\s+", s) and not re.search(
-                r"(?:5-Bullet|Thesis Summary|Stock Ticker|Final Recommendation|Confidence Level|Expected Timeframe|Current Stock Price)",
-                s,
-                re.IGNORECASE,
-            ):
-                data["one_line_thesis"] = _strip_markdown(s)
-                break
-
     # Clean metadata lines already promoted to Cover Page from Investment Summary
     # (Strip the ENTIRE line including bullet markers so no blank bullets remain!)
     metadata_line_patterns = [
@@ -718,8 +695,6 @@ def _build_metrics_strip_html(data: dict) -> str:
 def build_html_report_text(
     final_state_or_data: dict,
     ticker: str,
-    config=None,
-    run_metadata: dict | None = None,
 ) -> str:
     """Reads template and populates it with parsed markdown data, returning populated HTML."""
     resources_root = Path(__file__).parent / "resources"
@@ -746,7 +721,7 @@ def build_html_report_text(
         )
 
     metrics_strip_html = _build_metrics_strip_html(data)
-    running_header_right = f'{data["ticker_full"]}  ·  {date_str}'.replace('"', "'")
+    running_header_right = sanitize_css_string(f'{data["ticker_full"]}  ·  {date_str}')
 
     subs = {
         "{{DATE}}": html_lib.escape(date_str),
@@ -777,13 +752,9 @@ def generate_pdf_report(
     final_state_or_data: dict,
     ticker: str,
     output_path,
-    config=None,
-    run_metadata: dict | None = None,
 ):
     """Populates HTML and prints PDF via Playwright directly to output_path."""
-    pdf_bytes = generate_pdf_report_bytes(
-        final_state_or_data, ticker, config, run_metadata=run_metadata
-    )
+    pdf_bytes = generate_pdf_report_bytes(final_state_or_data, ticker)
     Path(output_path).write_bytes(pdf_bytes)
 
 
@@ -851,13 +822,9 @@ def _render_html_to_pdf_bytes(
 def generate_pdf_report_bytes(
     final_state_or_data: dict,
     ticker: str,
-    config=None,
-    run_metadata: dict | None = None,
 ) -> bytes:
     """Legacy fallback renderer: populates v1 HTML from raw markdown and prints PDF via Playwright."""
-    html_content = build_html_report_text(
-        final_state_or_data, ticker, config, run_metadata=run_metadata
-    )
+    html_content = build_html_report_text(final_state_or_data, ticker)
     return _render_html_to_pdf_bytes(html_content, ticker)
 
 

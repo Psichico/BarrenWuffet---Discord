@@ -116,8 +116,7 @@ cadbury_bot:
   max_items: 12                      # numbered points the recap should contain
   digest_max_items: 40              # busy days: only the 40 highest-priority
                                     # (urgency then recency) go to the summariser
-  recipients:
-    - j.patel.4779@westcliff.edu
+  recipients: []                     # set via CADBURY_RECIPIENTS in .env (comma-separated)
   subject_prefix: "Market Recap"     # -> "Market Recap — Wed, Aug 26 2026"
   smtp_host: smtp.gmail.com
   smtp_port: 587

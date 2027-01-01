@@ -87,9 +87,14 @@ def load_cadbury_config(config_path: str = "config.yaml") -> Optional[CadburyCon
     if not isinstance(block, dict):
         return None
 
-    recipients = block.get("recipients") or []
-    if isinstance(recipients, str):
-        recipients = [recipients]
+    env_recipients = os.environ.get("CADBURY_RECIPIENTS", "").strip()
+    if env_recipients:
+        recipients = [r.strip() for r in env_recipients.split(",") if r.strip()]
+    else:
+        raw_recipients = block.get("recipients") or []
+        if isinstance(raw_recipients, str):
+            raw_recipients = [raw_recipients]
+        recipients = [str(r).strip() for r in raw_recipients if str(r).strip()]
 
     return CadburyConfig(
         enabled=bool(block.get("enabled", False)),
@@ -97,12 +102,12 @@ def load_cadbury_config(config_path: str = "config.yaml") -> Optional[CadburyCon
         send_hour=int(block.get("send_hour", 16)),
         send_minute=int(block.get("send_minute", 30)),
         gemini_model=str(block.get("gemini_model", "") or ""),
-        model=str(block.get("model", "")),
+        model=str(block.get("model") or ""),
         max_tokens=int(block.get("max_tokens", 16000)),
         reasoning_effort=str(block.get("reasoning_effort", "low") or ""),
         max_items=int(block.get("max_items", 12)),
         digest_max_items=int(block.get("digest_max_items", 40)),
-        recipients=[str(r) for r in recipients],
+        recipients=recipients,
         subject_prefix=str(block.get("subject_prefix", "Market Recap")),
         smtp_host=str(block.get("smtp_host", "smtp.gmail.com")),
         smtp_port=int(block.get("smtp_port", 587)),

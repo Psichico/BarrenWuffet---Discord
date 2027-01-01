@@ -21,12 +21,8 @@ _NAVY_DEEP = "#0F172A"
 _SLATE = "#475569"
 _GRID = "#E2E8F0"
 _AXIS = "#94A3B8"
-_SURFACE = "#F8FAFC"
 _POSITIVE = "#0F5132"
 _POSITIVE_BAR = "#147A4D"
-_WATCH_BORDER = "#D97706"
-_WATCH_TEXT = "#78350F"
-_WATCH_BG = "#FFFBEB"
 _NEGATIVE_BAR = "#991B1B"
 _NM_BG = "#F1F5F9"
 _NM_BORDER = "#CBD5E1"
@@ -86,6 +82,24 @@ def _fmt_num(val: float) -> str:
     return f"{val:.2f}".rstrip("0").rstrip(".")
 
 
+def _normalize_peer(peer: PeerMultipleBar) -> PeerMultipleBar:
+    """Normalizes swapped or equal positive range bounds before layout and outlier checks."""
+    if peer.range_min is not None and peer.range_max is not None:
+        lo, hi = (
+            (peer.range_min, peer.range_max)
+            if peer.range_min <= peer.range_max
+            else (peer.range_max, peer.range_min)
+        )
+        if lo > 0 and hi == lo:
+            point_val = peer.value if (peer.value is not None and peer.value > 0) else lo
+            return peer.model_copy(
+                update={"value": point_val, "range_min": None, "range_max": None}
+            )
+        if (lo, hi) != (peer.range_min, peer.range_max):
+            return peer.model_copy(update={"range_min": lo, "range_max": hi})
+    return peer
+
+
 def _peer_is_range(peer: PeerMultipleBar) -> bool:
     return (
         peer.range_min is not None
@@ -142,10 +156,11 @@ def render_peer_valuation_svg(chart: PeerValuationChartSpec) -> str:
     if not chart.peers:
         return ""
 
+    peers = [_normalize_peer(p) for p in chart.peers]
     suffix = chart.unit_suffix or "×"
 
     # Compute median of positive representative values to detect extreme outliers
-    rep_values = [v for p in chart.peers if (v := _peer_representative_value(p)) is not None]
+    rep_values = [v for p in peers if (v := _peer_representative_value(p)) is not None]
     median_val = statistics.median(rep_values) if rep_values else 0.0
     outlier_cutoff = (
         max(_OUTLIER_ABS_THRESHOLD, median_val * _OUTLIER_MEDIAN_MULTIPLIER)
@@ -156,7 +171,7 @@ def render_peer_valuation_svg(chart: PeerValuationChartSpec) -> str:
     # Identify outliers and determine non-outlier scale ceiling
     non_outlier_maxes: list[float] = []
     outlier_flags: list[bool] = []
-    for peer in chart.peers:
+    for peer in peers:
         eff_max = _peer_effective_max(peer)
         is_outlier = eff_max is not None and eff_max > outlier_cutoff and len(rep_values) >= 2
         # Even for single-bar or all-high charts, only cap if there is at least one non-outlier peer
@@ -166,9 +181,9 @@ def render_peer_valuation_svg(chart: PeerValuationChartSpec) -> str:
 
     if not non_outlier_maxes:
         # All peers exceed cutoff (or all are N/M): don't falsely cap everything
-        outlier_flags = [False] * len(chart.peers)
+        outlier_flags = [False] * len(peers)
         non_outlier_maxes = [
-            v for p in chart.peers if (v := _peer_effective_max(p)) is not None
+            v for p in peers if (v := _peer_effective_max(p)) is not None
         ]
 
     raw_ceiling = max(non_outlier_maxes) if non_outlier_maxes else 10.0
@@ -183,7 +198,7 @@ def render_peer_valuation_svg(chart: PeerValuationChartSpec) -> str:
     bar_h = 16
     bottom_pad = 30
     plot_w = width - left_pad - right_pad
-    plot_h = len(chart.peers) * row_h
+    plot_h = len(peers) * row_h
     height = top_pad + plot_h + bottom_pad
 
     def x_of(val: float) -> float:
@@ -198,7 +213,7 @@ def render_peer_valuation_svg(chart: PeerValuationChartSpec) -> str:
     ).strip()
 
     parts: list[str] = []
-    desc_items = [f"{p.name}: {_default_peer_label(p, suffix)}" for p in chart.peers]
+    desc_items = [f"{p.name}: {_default_peer_label(p, suffix)}" for p in peers]
     aria_label = f"{chart.title} ({axis_metric}) — " + "; ".join(desc_items)
 
     parts.append(
@@ -234,7 +249,7 @@ def render_peer_valuation_svg(chart: PeerValuationChartSpec) -> str:
     )
 
     # Bars
-    for idx, (peer, is_outlier) in enumerate(zip(chart.peers, outlier_flags)):
+    for idx, (peer, is_outlier) in enumerate(zip(peers, outlier_flags)):
         cy = top_pad + idx * row_h + row_h / 2.0
         by = cy - bar_h / 2.0
         label = _default_peer_label(peer, suffix)
@@ -257,21 +272,22 @@ def render_peer_valuation_svg(chart: PeerValuationChartSpec) -> str:
         )
 
         if _peer_is_nm(peer):
-            # Muted N/M badge anchored at x = 0
+            # Muted N/M badge anchored at x = 0, dynamically sized to fit custom labels
             badge_x = left_pad + 4
             badge_y = cy - 9
+            badge_w = min(float(plot_w - 8), max(36.0, round(len(label) * 5.6 + 14.0, 1)))
             parts.append(
-                f'<rect x="{badge_x:.1f}" y="{badge_y:.1f}" width="36" height="18" rx="3" '
+                f'<rect x="{badge_x:.1f}" y="{badge_y:.1f}" width="{badge_w:.1f}" height="18" rx="3" '
                 f'fill="{_NM_BG}" stroke="{_NM_BORDER}" stroke-width="0.9" />'
             )
             parts.append(
-                f'<text x="{badge_x + 18:.1f}" y="{cy + 3.2:.1f}" text-anchor="middle" '
+                f'<text x="{badge_x + badge_w / 2.0:.1f}" y="{cy + 3.2:.1f}" text-anchor="middle" '
                 f'font-family="{_FONT_MONO}" font-size="8.5" font-weight="600" fill="{_SLATE}">'
                 f'{_esc(label)}</text>'
             )
             if peer.annotation:
                 parts.append(
-                    f'<text x="{badge_x + 44:.1f}" y="{cy + 3.2:.1f}" text-anchor="start" '
+                    f'<text x="{badge_x + badge_w + 8.0:.1f}" y="{cy + 3.2:.1f}" text-anchor="start" '
                     f'font-family="{_FONT_SANS}" font-size="8.5" fill="{_SLATE}">'
                     f'{_esc(peer.annotation)}</text>'
                 )
@@ -279,36 +295,46 @@ def render_peer_valuation_svg(chart: PeerValuationChartSpec) -> str:
 
         if _peer_is_range(peer):
             assert peer.range_min is not None and peer.range_max is not None
-            x_min = x_of(peer.range_min)
-            x_max = x_of(axis_max) if is_outlier else x_of(peer.range_max)
+            x_plot_end = float(left_pad + plot_w)
+            if is_outlier:
+                x_max = x_plot_end
+                # Anchor capped outlier range bars inside the plot so they never extend past
+                # x_plot_end and always span across the broken-bar notch at x_plot_end - 18.
+                x_min = max(float(left_pad), min(x_of(peer.range_min), x_plot_end - 36.0))
+                range_w = x_max - x_min
+            else:
+                raw_x_min = x_of(peer.range_min)
+                x_max = x_of(peer.range_max)
+                range_w = max(5.0, x_max - raw_x_min)
+                x_min = max(float(left_pad), min(raw_x_min, x_plot_end - range_w))
 
             # Floating range bar (no solid fill from zero, so ranges never read as point bars)
-            range_w = max(5.0, x_max - x_min)
             parts.append(
                 f'<rect x="{x_min:.1f}" y="{by + 2:.1f}" width="{range_w:.1f}" height="{bar_h - 4}" '
                 f'rx="2" fill="{bar_color}" opacity="0.88" />'
             )
 
-            # End-caps at range_min and range_max
+            # End-caps at in-scale range_min and range_max
             cap_top = by - 2.0
             cap_bot = by + bar_h + 2.0
-            parts.append(
-                f'<line x1="{x_min:.1f}" y1="{cap_top:.1f}" x2="{x_min:.1f}" y2="{cap_bot:.1f}" '
-                f'stroke="{bar_color}" stroke-width="2" />'
-            )
+            if not (is_outlier and peer.range_min > axis_max):
+                parts.append(
+                    f'<line x1="{x_min:.1f}" y1="{cap_top:.1f}" x2="{x_min:.1f}" y2="{cap_bot:.1f}" '
+                    f'stroke="{bar_color}" stroke-width="2" />'
+                )
             if not is_outlier:
                 parts.append(
                     f'<line x1="{x_max:.1f}" y1="{cap_top:.1f}" x2="{x_max:.1f}" y2="{cap_bot:.1f}" '
                     f'stroke="{bar_color}" stroke-width="2" />'
                 )
                 # Midpoint marker dot inside floating range bar
-                mid_x = (x_min + x_max) / 2.0
+                mid_x = x_min + range_w / 2.0
                 parts.append(
                     f'<circle cx="{mid_x:.1f}" cy="{cy:.1f}" r="2.8" '
                     f'fill="#FFFFFF" stroke="{bar_color}" stroke-width="1.4" />'
                 )
 
-            label_x = x_max + 8
+            label_x = (x_min + range_w) + 8
         else:
             assert peer.value is not None
             x0 = left_pad
