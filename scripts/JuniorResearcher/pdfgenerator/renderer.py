@@ -81,6 +81,9 @@ DEFAULT_RATING_DEFINITIONS = [
 _DATA_UNAVAILABLE_RE = re.compile(r"\bData\s+unavailable\b", re.IGNORECASE)
 _BOLD_SPAN_RE = re.compile(r"\*\*([^*]+?)\*\*")
 _NA_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9/])N/A(?![A-Za-z0-9/])")
+_LEADING_MD_PREFIX_RE = re.compile(r"^(?:>\s*|[-*•]\s+)+")
+_RUN_IN_LEAD_RE = re.compile(r"^([A-Z][A-Za-z0-9&/\-–— ]{2,55}:)\s+(.+)$", re.DOTALL)
+_WORD_TOKEN_RE = re.compile(r"[a-z0-9]+")
 
 
 def typographic_quotes(text: str) -> str:
@@ -121,14 +124,23 @@ def _strip_stray_leading_slash(text: str) -> str:
 
 
 def format_prose_html(text: str, *, max_bold: int = 1) -> Markup:
-    """Safely escapes prose text, applies typographic quotes, allows up to `max_bold`
+    """Safely escapes prose text, strips stray Markdown blockquote/bullet prefixes,
+    styles run-in lead-in labels, applies typographic quotes, allows up to `max_bold`
     **bolded** spans, and styles standalone N/A tokens as accessible inline pills."""
     if not text:
         return Markup("")
 
-    cleaned = typographic_quotes(scrub_data_unavailable(_strip_stray_leading_slash(str(text))))
+    raw = _LEADING_MD_PREFIX_RE.sub("", _strip_stray_leading_slash(str(text))).strip()
+    cleaned = typographic_quotes(scrub_data_unavailable(raw))
     # Escape all raw HTML first so LLM content can never inject tags or scripts
     escaped = html_lib.escape(cleaned, quote=False)
+
+    # Style run-in lead-in labels like "Explosive Top-Line Scale: ..." cleanly
+    lead_prefix = ""
+    lead_match = _RUN_IN_LEAD_RE.match(escaped)
+    if lead_match and "**" not in lead_match.group(1) and "." not in lead_match.group(1):
+        lead_prefix = f'<strong class="lead-in">{lead_match.group(1)}</strong> '
+        escaped = lead_match.group(2)
 
     # Convert **...** to <strong>...</strong>, capping bold spans at `max_bold`
     bold_count = 0
@@ -146,11 +158,11 @@ def format_prose_html(text: str, *, max_bold: int = 1) -> Markup:
     rendered = rendered.replace("**", "")
     # Style standalone N/A tokens cleanly
     rendered = _NA_TOKEN_RE.sub('<span class="na-pill">N/A</span>', rendered)
-    return Markup(rendered)
+    return Markup(lead_prefix + rendered)
 
 
 def format_cell_html(text: str) -> Markup:
-    """Formats a table or metric cell safely with typographic quotes and N/A pill styling."""
+    """Formats a metric card cell safely with typographic quotes and N/A pill styling."""
     if text is None or not str(text).strip():
         return Markup('<span class="na-pill">N/A</span>')
     cleaned = typographic_quotes(scrub_data_unavailable(_strip_stray_leading_slash(str(text))))
@@ -159,6 +171,31 @@ def format_cell_html(text: str) -> Markup:
     escaped = html_lib.escape(cleaned, quote=False)
     escaped = _NA_TOKEN_RE.sub('<span class="na-pill">N/A</span>', escaped)
     return Markup(escaped)
+
+
+def format_table_cell_html(text: str) -> Markup:
+    """Formats a financial table cell, using a quiet muted em-dash for missing values
+    so N/A chips do not visually dominate dense multi-period tables."""
+    if text is None or not str(text).strip():
+        return Markup('<span class="na-dash" aria-label="Not available">—</span>')
+    cleaned = typographic_quotes(scrub_data_unavailable(_strip_stray_leading_slash(str(text))))
+    if cleaned.upper() in ("N/A", "N/M", "-", "—"):
+        return Markup('<span class="na-dash" aria-label="Not available">—</span>')
+    escaped = html_lib.escape(cleaned, quote=False)
+    return Markup(escaped)
+
+
+def format_prior_value(text: str) -> str:
+    """Formats a working-capital prior baseline without accounting parentheses
+    (which denote negative values in financial statements)."""
+    if not text:
+        return ""
+    s = format_plain_text(text).strip()
+    if s.startswith("(") and s.endswith(")"):
+        s = s[1:-1].strip()
+    if re.match(r"^(?:vs\.?|up\s+from|down\s+from|from)\b", s, re.IGNORECASE):
+        return s
+    return f"vs. {s}"
 
 
 def format_plain_text(text: str) -> str:
@@ -240,43 +277,109 @@ def _normalize_toc_items(raw_items: list[TocItem]) -> list[TocItem]:
 
 
 def _normalize_financial_table_columns(spec: ReportSpec) -> list[str]:
-    """Ensures financial_table column headers match `1 + len(row.values)` so misaligned
-    LLM headers (e.g. ['/period', '/metric', 'FY26', 'Q3 FY27', 'TTM']) never shift values."""
+    """Returns ONLY the period column headers aligned 1:1 with `row.values` (template
+    always renders hardcoded 'Metric' as cell 0). Strips any leading 'Metric'/'Period'
+    label column emitted by the LLM so period headers can never shift left."""
     ft = spec.fundamentals.financial_table
     if not ft or not ft.rows:
-        return list(ft.columns) if ft else []
+        return []
 
     max_vals = max((len(r.values) for r in ft.rows), default=0)
-    expected = max_vals + 1
-    cleaned = [_strip_stray_leading_slash(c) for c in ft.columns]
+    if max_vals == 0:
+        return []
 
-    # Drop redundant leading 'Period'/'Category' when followed immediately by 'Metric'
-    if (
-        len(cleaned) == expected + 1
-        and cleaned[0].lower() in ("period", "item", "category", "label")
-        and cleaned[1].lower() in ("metric", "measure", "line item")
-    ):
+    cleaned = [_strip_stray_leading_slash(c) for c in ft.columns if str(c).strip()]
+    label_headers = {"metric", "measure", "line item", "period", "item", "category", "label"}
+    while len(cleaned) > max_vals and cleaned[0].lower() in label_headers:
+        cleaned = cleaned[1:]
+    # Also strip a leading 'Metric' even if len == max_vals + 1 was already handled above
+    if cleaned and cleaned[0].lower() in ("metric", "measure", "line item") and len(cleaned) > 1:
         cleaned = cleaned[1:]
 
-    if len(cleaned) > expected:
-        cleaned = cleaned[:expected]
-    elif len(cleaned) < expected:
-        while len(cleaned) < expected:
-            cleaned.append(f"Period {len(cleaned)}")
+    if len(cleaned) > max_vals:
+        cleaned = cleaned[:max_vals]
+    elif len(cleaned) < max_vals:
+        while len(cleaned) < max_vals:
+            cleaned.append(f"Period {len(cleaned) + 1}")
     return cleaned
 
 
-def _normalize_footnotes(raw_footnotes) -> list[dict[str, str]]:
-    """Normalizes footnote refs to clean alphanumeric strings (fixing stray ',' or blank refs)."""
+def _word_overlap(a: Optional[str], b: Optional[str]) -> float:
+    """Computes word-set containment overlap between two strings (0.0 to 1.0)."""
+    if not a or not b:
+        return 0.0
+    wa = set(_WORD_TOKEN_RE.findall(a.lower()))
+    wb = set(_WORD_TOKEN_RE.findall(b.lower()))
+    if not wa or not wb:
+        return 0.0
+    return len(wa & wb) / min(len(wa), len(wb))
+
+
+def _dedup_lead(candidate: Optional[str], *against: Optional[str], threshold: float = 0.60) -> Optional[str]:
+    """Drops a section lead paragraph if it duplicates any reference paragraph."""
+    if not candidate or not candidate.strip():
+        return None
+    for ref in against:
+        if ref and _word_overlap(candidate, ref) >= threshold:
+            return None
+    return candidate
+
+
+def _collect_referenced_footnote_refs(spec: ReportSpec) -> set[str]:
+    """Collects all footnote ref IDs actually cited by structured fields or inline [n] tags."""
+    refs: set[str] = set()
+    for mult in spec.fundamentals.valuation_multiples:
+        if mult.footnote_ref:
+            clean = re.sub(r"[^A-Za-z0-9]", "", str(mult.footnote_ref))
+            if clean:
+                refs.add(clean)
+    if spec.fundamentals.ownership and spec.fundamentals.ownership.missing_data_footnote_ref:
+        clean = re.sub(r"[^A-Za-z0-9]", "", str(spec.fundamentals.ownership.missing_data_footnote_ref))
+        if clean:
+            refs.add(clean)
+    return refs
+
+
+def _normalize_footnotes(raw_footnotes, referenced_refs: Optional[set[str]] = None) -> list[dict[str, str]]:
+    """Normalizes footnote refs to clean alphanumeric strings and prunes unreferenced orphans."""
     out: list[dict[str, str]] = []
     for idx, fn in enumerate(raw_footnotes or [], start=1):
         ref_clean = re.sub(r"[^A-Za-z0-9]", "", str(fn.ref or ""))
         if not ref_clean:
             ref_clean = str(idx)
         text_clean = str(fn.text or "").strip()
-        if text_clean:
-            out.append({"ref": ref_clean, "text": text_clean})
+        if not text_clean:
+            continue
+        if referenced_refs is not None and ref_clean not in referenced_refs:
+            continue
+        out.append({"ref": ref_clean, "text": text_clean})
     return out
+
+
+def _clean_sources(raw_sources: list[str], ticker: str) -> list[str]:
+    """Removes circular self-citations (citing the report itself) and supplies defaults."""
+    cleaned: list[str] = []
+    for src in raw_sources or []:
+        s = str(src or "").strip()
+        if not s:
+            continue
+        if re.search(r"equity\s+research\s+report\s*:", s, re.IGNORECASE):
+            continue
+        cleaned.append(s)
+    if not cleaned:
+        return [
+            f"{CANONICAL_BRAND_NAME} data pipeline (stockdb)",
+            f"{ticker.upper()} SEC filings (Form 10-K / 10-Q) & earnings releases",
+        ]
+    return cleaned
+
+
+def _format_title_date(raw_date: str) -> str:
+    """Converts 'JANUARY 1, 2027' or '31 DECEMBER 2026' into clean title case."""
+    s = str(raw_date or "").strip()
+    if not s:
+        return ""
+    return re.sub(r"[A-Za-z]+", lambda m: m.group(0).capitalize(), s)
 
 
 def _sanitize_css_string(text: str) -> str:
@@ -301,6 +404,8 @@ def _cached_jinja_env(resolved_dir: str) -> Environment:
     )
     env.filters["prose"] = format_prose_html
     env.filters["cell"] = format_cell_html
+    env.filters["table_cell"] = format_table_cell_html
+    env.filters["prior"] = format_prior_value
     env.filters["typo"] = format_plain_text
     return env
 
@@ -324,6 +429,7 @@ def render_report_html(
         .strip()
         .upper()
     )
+    date_title_display = _format_title_date(date_display)
 
     eyebrow_identity, hero_title, ticker_with_ex = _build_cover_identity(spec)
 
@@ -351,21 +457,48 @@ def render_report_html(
             balance_sheet_svg = Markup(svg_str)
 
     toc_items = _normalize_toc_items(spec.cover.toc_items)
-    footnotes = _normalize_footnotes(spec.closing.footnotes)
+    referenced_fn_refs = _collect_referenced_footnote_refs(spec)
+    footnotes = _normalize_footnotes(spec.closing.footnotes, referenced_refs=referenced_fn_refs)
     financial_table_columns = _normalize_financial_table_columns(spec)
     rating_defs = (
         spec.closing.rating_definitions
         if len(spec.closing.rating_definitions) >= 3
         else DEFAULT_RATING_DEFINITIONS
     )
-    sources = (
-        spec.closing.sources
-        if spec.closing.sources
-        else [f"{CANONICAL_BRAND_NAME} data pipeline", "Company SEC filings & earnings releases"]
-    )
+    sources = _clean_sources(spec.closing.sources, spec.cover.ticker)
     disclaimer = spec.closing.disclaimer.strip() if spec.closing.disclaimer else DEFAULT_DISCLAIMER
     if CANONICAL_BRAND_NAME.lower() not in disclaimer.lower():
         disclaimer = f"{CANONICAL_BRAND_NAME}: {disclaimer}"
+
+    # Deterministic fuzzy-dedup of section lead paragraphs
+    first_sub_para = (
+        spec.fundamentals.subsections[0].paragraphs[0]
+        if spec.fundamentals.subsections and spec.fundamentals.subsections[0].paragraphs
+        else None
+    )
+    fundamentals_lead = _dedup_lead(spec.fundamentals.lead_summary, first_sub_para)
+    thesis_lead = _dedup_lead(
+        spec.thesis_validation.lead_summary,
+        spec.investment_summary.lead_summary,
+        spec.thesis_validation.verdict_rationale,
+    )
+    sector_lead = _dedup_lead(spec.sector_macro.lead_summary, spec.sector_macro.sector_overview)
+
+    # Group catalysts by horizon while preserving order so repeated window badges don't clutter the table
+    catalyst_groups: list[dict] = []
+    for cat in spec.catalyst_watch.catalysts:
+        group_key = (cat.horizon_group, cat.window.strip())
+        if not catalyst_groups or catalyst_groups[-1]["key"] != group_key:
+            catalyst_groups.append(
+                {
+                    "key": group_key,
+                    "horizon_group": cat.horizon_group,
+                    "window": cat.window,
+                    "items": [cat],
+                }
+            )
+        else:
+            catalyst_groups[-1]["items"].append(cat)
 
     return template.render(
         spec=spec,
@@ -373,6 +506,7 @@ def render_report_html(
         brand_upper=CANONICAL_BRAND_UPPER,
         doc_title=doc_title,
         date_display=date_display,
+        date_title_display=date_title_display,
         eyebrow_identity=eyebrow_identity,
         hero_title=hero_title,
         ticker_with_ex=ticker_with_ex,
@@ -385,6 +519,10 @@ def render_report_html(
         toc_items=toc_items,
         footnotes=footnotes,
         financial_table_columns=financial_table_columns,
+        fundamentals_lead=fundamentals_lead,
+        thesis_lead=thesis_lead,
+        sector_lead=sector_lead,
+        catalyst_groups=catalyst_groups,
         peer_chart_svg=peer_chart_svg,
         balance_sheet_svg=balance_sheet_svg,
         rating_defs=rating_defs,

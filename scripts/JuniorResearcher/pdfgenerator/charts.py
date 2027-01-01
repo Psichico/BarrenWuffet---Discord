@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import html
 import math
+import re
 import statistics
 from typing import Optional
 
@@ -62,7 +63,7 @@ def _nice_axis_max(raw_max: float) -> tuple[float, list[float]]:
         step = 10.0 * magnitude
 
     axis_max = math.ceil(raw_max / step) * step
-    if axis_max < raw_max * 1.04:
+    if axis_max < raw_max * 1.015:
         axis_max += step
 
     ticks: list[float] = []
@@ -189,9 +190,16 @@ def render_peer_valuation_svg(chart: PeerValuationChartSpec) -> str:
         clamped = max(0.0, min(val, axis_max))
         return left_pad + (clamped / axis_max) * plot_w
 
+    axis_metric = re.sub(
+        r"\(\s*FY\d{2,4}E(?:\s*/\s*NTM)?\s*\)",
+        "(NTM Consensus)",
+        chart.metric_label,
+        flags=re.IGNORECASE,
+    ).strip()
+
     parts: list[str] = []
     desc_items = [f"{p.name}: {_default_peer_label(p, suffix)}" for p in chart.peers]
-    aria_label = f"{chart.title} ({chart.metric_label}) — " + "; ".join(desc_items)
+    aria_label = f"{chart.title} ({axis_metric}) — " + "; ".join(desc_items)
 
     parts.append(
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" '
@@ -234,11 +242,11 @@ def render_peer_valuation_svg(chart: PeerValuationChartSpec) -> str:
         text_color = _POSITIVE if peer.is_subject else _NAVY_DEEP
         name_weight = "700" if peer.is_subject else "500"
 
-        # Subtle highlight row band for subject company
+        # Subtle highlight row band constrained strictly to the plot area for subject company
         if peer.is_subject:
             parts.append(
-                f'<rect x="0" y="{top_pad + idx * row_h + 2:.1f}" width="{width}" '
-                f'height="{row_h - 4:.1f}" rx="3" fill="#ECFDF3" opacity="0.65" />'
+                f'<rect x="{left_pad}" y="{top_pad + idx * row_h + 2:.1f}" width="{plot_w}" '
+                f'height="{row_h - 4:.1f}" rx="2" fill="#ECFDF3" opacity="0.75" />'
             )
 
         # Peer name on left
@@ -271,28 +279,19 @@ def render_peer_valuation_svg(chart: PeerValuationChartSpec) -> str:
 
         if _peer_is_range(peer):
             assert peer.range_min is not None and peer.range_max is not None
-            x0 = left_pad
             x_min = x_of(peer.range_min)
             x_max = x_of(axis_max) if is_outlier else x_of(peer.range_max)
 
-            # Tinted 0 -> range_min base so the reader sees zero-anchored magnitude
-            base_w = max(0.0, x_min - x0)
-            if base_w > 0:
-                parts.append(
-                    f'<rect x="{x0:.1f}" y="{by:.1f}" width="{base_w:.1f}" height="{bar_h}" '
-                    f'fill="{bar_color}" opacity="0.22" />'
-                )
-
-            # Solid range_min -> range_max bar
-            range_w = max(4.0, x_max - x_min)
+            # Floating range bar (no solid fill from zero, so ranges never read as point bars)
+            range_w = max(5.0, x_max - x_min)
             parts.append(
-                f'<rect x="{x_min:.1f}" y="{by:.1f}" width="{range_w:.1f}" height="{bar_h}" '
-                f'rx="1.5" fill="{bar_color}" />'
+                f'<rect x="{x_min:.1f}" y="{by + 2:.1f}" width="{range_w:.1f}" height="{bar_h - 4}" '
+                f'rx="2" fill="{bar_color}" opacity="0.88" />'
             )
 
             # End-caps at range_min and range_max
-            cap_top = by - 2.5
-            cap_bot = by + bar_h + 2.5
+            cap_top = by - 2.0
+            cap_bot = by + bar_h + 2.0
             parts.append(
                 f'<line x1="{x_min:.1f}" y1="{cap_top:.1f}" x2="{x_min:.1f}" y2="{cap_bot:.1f}" '
                 f'stroke="{bar_color}" stroke-width="2" />'
@@ -301,6 +300,12 @@ def render_peer_valuation_svg(chart: PeerValuationChartSpec) -> str:
                 parts.append(
                     f'<line x1="{x_max:.1f}" y1="{cap_top:.1f}" x2="{x_max:.1f}" y2="{cap_bot:.1f}" '
                     f'stroke="{bar_color}" stroke-width="2" />'
+                )
+                # Midpoint marker dot inside floating range bar
+                mid_x = (x_min + x_max) / 2.0
+                parts.append(
+                    f'<circle cx="{mid_x:.1f}" cy="{cy:.1f}" r="2.8" '
+                    f'fill="#FFFFFF" stroke="{bar_color}" stroke-width="1.4" />'
                 )
 
             label_x = x_max + 8
@@ -345,11 +350,11 @@ def render_peer_valuation_svg(chart: PeerValuationChartSpec) -> str:
             f'fill="{text_color}">{_esc(full_label)}</text>'
         )
 
-    # Metric caption along bottom right of axis
+    # Metric caption along bottom right of axis (normalized fiscal-year offsets)
     parts.append(
         f'<text x="{left_pad + plot_w}" y="{height - 2}" text-anchor="end" '
         f'font-family="{_FONT_MONO}" font-size="7.5" fill="{_SLATE}">'
-        f'{_esc(chart.metric_label.upper())} (ZERO-BASED)</text>'
+        f'{_esc(axis_metric.upper())} (ZERO-BASED)</text>'
     )
 
     parts.append("</svg>")
@@ -391,9 +396,9 @@ def render_balance_sheet_svg(spec: BalanceSheetVisualSpec) -> str:
     left_pad = 152
     right_pad = 92
     top_pad = 32
-    row_h = 44
-    bar_h = 18
-    bottom_pad = 26
+    row_h = 46
+    bar_h = 17
+    bottom_pad = 28
     plot_w = width - left_pad - right_pad
     plot_h = 2 * row_h
     height = top_pad + plot_h + bottom_pad

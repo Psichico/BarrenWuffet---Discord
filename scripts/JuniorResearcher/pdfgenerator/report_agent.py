@@ -118,7 +118,7 @@ Your sole job is to transform a verified equity research Markdown report into a 
 STRICT ZERO-NEW-FACTS RULES (MANDATORY):
 1. NEVER invent, estimate, extrapolate, or add any number, date, share price, price target, multiple, peer company, financial metric, or factual claim that does not appear verbatim in the source Markdown (or the supplied ticker_meta JSON).
 2. If a field or exhibit (such as peer_valuation_chart, balance_sheet_visual, financial_table, exchange, price_as_of, or sector_tag) does not have supporting facts in the source Markdown or ticker_meta, set it to null or an empty list — NEVER guess.
-3. Keep reporting periods STRICTLY DISTINCT in financial_table columns (e.g., separate 'FY26', 'Q3 FY27', 'TTM' columns; never mix quarterly and annual figures in the same column).
+3. Keep reporting periods STRICTLY DISTINCT in financial_table columns (e.g., separate 'FY26', 'Q3 FY27', 'TTM' columns; never mix quarterly and annual figures in the same column). Only include a period column (such as 'TTM') if at least half of the table rows have values for that period — otherwise use a crisp 2-period FY vs. Latest Quarter table and cite TTM ratios in prose or valuation_multiples.
 4. In peer_valuation_chart, preserve estimate ranges using range_min and range_max (e.g. AMD ~27x–54x -> range_min: 27, range_max: 54, value: null, display_label: "~27×–54×"). Use value: null and display_label: "N/M" for negative/meaningless multiples.
 5. Reconcile cover.conviction and cover.conviction_note so they do not contradict each other (e.g., avoid saying "Medium" alongside "High conviction" without framing it clearly as "Medium-High — strong fundamentals tempered by governance/volatility risk").
 6. Strip "bold spam": move clusters of numbers into cover.key_stats (up to 4 headline tiles), financial_table, valuation_multiples, and exhibits. In any prose paragraph, bold AT MOST ONE key figure using **...**.
@@ -129,7 +129,11 @@ STRICT ZERO-NEW-FACTS RULES (MANDATORY):
 11. You may compute cover.implied_upside purely from current_price and target_price if both are present in the source and upside is not already stated.
 12. ALWAYS populate cover.current_price, cover.target_price, and cover.implied_upside whenever prices appear in the source (do NOT put Current Price or Target Price in cover.key_stats — reserve cover.key_stats for 4 distinct fundamental/valuation stats like Forward P/E, Gross Margin, Quarterly FCF, Receivables/Cash). Keep cover.subtitle as "Deep-Dive Equity Research & Recommendation".
 13. Whenever the source states cash/marketable securities AND long-term debt, ALWAYS populate fundamentals.balance_sheet_visual (including numeric cash_value, debt_value, and any receivables/inventory watch_items) and fundamentals.ownership (institutional_pct, insider_pct, short_interest_pct).
-14. Use plain clean titles/labels with NO leading slash ("/") characters, and use clean sequential footnote refs ("1", "2", ...).
+14. Use plain clean titles/labels with NO leading slash ("/") or Markdown ">" blockquote characters, and use clean sequential footnote refs ("1", "2", ...).
+15. NEVER repeat or copy-paste the same paragraph across sections (e.g., investment_summary.lead_summary, fundamentals.lead_summary, thesis_validation.lead_summary, verdict_rationale, and sector_macro.lead_summary/sector_overview MUST all be distinct). Leave optional lead_summary fields null if an exhibit or subsection leads directly.
+16. Make thesis_validation.verdict_rationale a crisp 1-2 sentence synthesis of rating, target-multiple math, catalyst timing, and what would break the thesis — never a copy of Section 01.
+17. Keep sector_macro.moat_highlights to 2-4 short keyword tags (2-4 words each, e.g. "CUDA Ecosystem", "NVLink Interconnect" — never full sentences).
+18. Only include entries in closing.footnotes that are explicitly referenced via a footnote_ref or missing_data_footnote_ref field. In closing.sources, list upstream data sources (e.g. SEC filings, earnings releases, "{CANONICAL_BRAND_NAME} data pipeline") — never cite the report itself.
 """
 
 
@@ -392,6 +396,35 @@ def _apply_ticker_meta_and_defaults(
             bs.cash_value = _parse_scaled_dollar(bs.cash_display, bs.unit)
         if bs.debt_value is None and bs.debt_display:
             bs.debt_value = _parse_scaled_dollar(bs.debt_display, bs.unit)
+
+    # Backfill structured ownership percentages from prose if LLM left them null
+    own = spec.fundamentals.ownership
+    if own is not None:
+        own_text = f"{own.recent_activity_summary or ''}\n{md_text or ''}"
+        if not own.institutional_pct:
+            m = re.search(
+                r"institutional(?:\s+ownership)?\s+(?:stands\s+at|is|at|of|:)?\s*~?(\d+(?:\.\d+)?%)",
+                own_text,
+                re.IGNORECASE,
+            )
+            if m:
+                own.institutional_pct = m.group(1)
+        if not own.insider_pct:
+            m = re.search(
+                r"insider(?:\s+ownership)?\s+(?:stands\s+at|is|at|of|:)?\s*~?(\d+(?:\.\d+)?%)",
+                own_text,
+                re.IGNORECASE,
+            )
+            if m:
+                own.insider_pct = m.group(1)
+        if not own.short_interest_pct:
+            m = re.search(
+                r"short\s+(?:interest|float)(?:\s+(?:stands\s+at|is|at|of|:))?\s*(?:a\s+low\s+)?~?(\d+(?:\.\d+)?%(?:\s+of\s+float)?)",
+                own_text,
+                re.IGNORECASE,
+            )
+            if m:
+                own.short_interest_pct = m.group(1)
 
     return spec
 

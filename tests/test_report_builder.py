@@ -589,8 +589,9 @@ def test_peer_valuation_svg_handles_point_bars_ranges_nm_and_outliers():
     svg = render_peer_valuation_svg(chart)
     assert svg.startswith("<svg")
     assert 'role="img"' in svg
-    # Zero-anchored range base (opacity 0.22) + end-caps
-    assert 'opacity="0.22"' in svg
+    # Floating range bar (no 0->range_min fill) with end-caps and midpoint marker dot
+    assert 'opacity="0.22"' not in svg
+    assert "<circle " in svg
     # N/M badge for negative multiple and NO negative rect widths
     assert ">N/M<" in svg
     widths = [float(w) for w in re.findall(r'width="(-?[\d.]+)"', svg)]
@@ -867,7 +868,11 @@ def test_renderer_normalizes_columns_footnotes_and_strips_css_newlines():
     spec = _sample_nvda_spec()
     assert spec.fundamentals.financial_table is not None
     spec.fundamentals.financial_table.columns = ["/period", "/metric", "FY26", "Q3 FY27", "TTM"]
-    assert _normalize_financial_table_columns(spec) == ["metric", "FY26", "Q3 FY27", "TTM"]
+    assert _normalize_financial_table_columns(spec) == ["FY26", "Q3 FY27", "TTM"]
+
+    # Also handles LLM omitting 'Metric' completely (never shifts left or fabricates 'Period 3')
+    spec.fundamentals.financial_table.columns = ["FY26", "Q3 FY27", "TTM"]
+    assert _normalize_financial_table_columns(spec) == ["FY26", "Q3 FY27", "TTM"]
 
     spec.closing.footnotes = [
         FootnoteItem(ref=",", text="First note"),
@@ -892,3 +897,89 @@ def test_report_builder_enabled_flag_handles_false_off_and_no(monkeypatch):
         assert load_provider_config().enabled is False
     monkeypatch.setenv("REPORT_BUILDER_ENABLED", "1")
     assert load_provider_config().enabled is True
+
+
+# --- 9. v2.1 design-review regression tests ---------------------------------
+
+def test_v21_exhibit1_headers_never_shift_and_missing_cells_use_muted_dash():
+    spec = _sample_nvda_spec()
+    assert spec.fundamentals.financial_table is not None
+    spec.fundamentals.financial_table.columns = ["FY26", "Q3 FY27", "TTM"]
+    html = render_report_html(spec, report_date="JANUARY 1, 2027")
+
+    assert '<th class="col-metric">Metric</th>' in html
+    assert "PERIOD 3" not in html.upper()
+    assert 'class="na-dash"' in html
+    assert "As of January 1, 2027" in html
+
+
+def test_v21_dedupes_repeated_section_leads_prunes_orphan_footnotes_and_strips_blockquote():
+    spec = _sample_nvda_spec()
+    # Duplicate Sector lead == Sector Overview
+    spec.sector_macro.lead_summary = spec.sector_macro.sector_overview
+    # Duplicate Thesis lead == Investment Summary lead
+    spec.thesis_validation.lead_summary = spec.investment_summary.lead_summary
+    # Raw Markdown '> ' prefix + run-in label in 2.1
+    spec.fundamentals.subsections[0].paragraphs = [
+        "> Explosive Top-Line Scale: Revenue reached **$115.84B** in Q3 FY27."
+    ]
+    # Unreferenced orphan Footnote [3] + circular self-citation source
+    spec.closing.footnotes.append(
+        FootnoteItem(ref="3", text="Orphan footnote claiming ownership numbers were missing.")
+    )
+    spec.closing.sources = ["BarrenWuffet's Research — Equity Research Report: NVIDIA Corp (NASDAQ: NVDA)"]
+
+    html = render_report_html(spec, report_date="JANUARY 1, 2027")
+
+    # Sector overview text appears only once (not duplicated in lead + 4.1)
+    assert html.count("iShares Semiconductor ETF") == 1
+    # Thesis lead dropped because it duplicated Investment Summary lead
+    assert html.count("hyper-scale AI revenue growth") == 1
+    # Raw '> ' stripped and run-in label bolded
+    assert "&gt; Explosive" not in html
+    assert '<strong class="lead-in">Explosive Top-Line Scale:</strong>' in html
+    # Orphan footnote [3] pruned while cited [1] and [2] remain
+    assert "[1]" in html
+    assert "[2]" in html
+    assert "Orphan footnote" not in html
+    # Circular self-citation replaced with concrete default sources
+    assert "Equity Research Report: NVIDIA Corp" not in html
+    assert "SEC filings" in html
+
+
+def test_v21_ownership_backfill_and_chart_axis_and_prior_value_polish():
+    spec = _sample_nvda_spec()
+    assert spec.fundamentals.ownership is not None
+    spec.fundamentals.ownership.institutional_pct = None
+    spec.fundamentals.ownership.insider_pct = None
+    spec.fundamentals.ownership.short_interest_pct = None
+    spec.fundamentals.ownership.recent_activity_summary = (
+        "Insider ownership stands at 3.78%, with institutional ownership at 72.91% "
+        "and a low short float of 1.59%."
+    )
+    updated = _apply_ticker_meta_and_defaults(spec, "NVDA")
+    assert updated.fundamentals.ownership is not None
+    assert updated.fundamentals.ownership.institutional_pct == "72.91%"
+    assert updated.fundamentals.ownership.insider_pct == "3.78%"
+    assert updated.fundamentals.ownership.short_interest_pct == "1.59%"
+
+    # Exhibit 3: $97.73B should cap at $100B (not $125B)
+    assert updated.fundamentals.balance_sheet_visual is not None
+    bs_svg = render_balance_sheet_svg(updated.fundamentals.balance_sheet_visual)
+    assert "$100B" in bs_svg
+    assert "$125B" not in bs_svg
+
+    # Exhibit 2: fiscal-year offset normalized on X-axis
+    assert updated.fundamentals.peer_valuation_chart is not None
+    updated.fundamentals.peer_valuation_chart.metric_label = "Forward P/E (FY2027E/NTM)"
+    peer_svg = render_peer_valuation_svg(updated.fundamentals.peer_valuation_chart)
+    assert "NTM CONSENSUS" in peer_svg
+    assert "FY2027E" not in peer_svg
+
+    # Working Capital Watch avoids accounting parentheses around prior baseline
+    updated.fundamentals.balance_sheet_visual.watch_items[0].prior_value = "$38.47B"
+    html = render_report_html(updated, report_date="JANUARY 1, 2027")
+    assert "($38.47B)" not in html
+    assert "vs. $38.47B" in html
+    # Catalyst table uses horizon group rows
+    assert 'class="catalyst-group-row"' in html

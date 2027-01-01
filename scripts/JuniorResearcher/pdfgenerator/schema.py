@@ -241,7 +241,7 @@ class FinancialTableSpec(BaseModel):
     )
     columns: list[str] = Field(
         ...,
-        description="Column headers starting with 'Metric', followed by distinct period labels (e.g. 'FY26', 'Q3 FY27', 'TTM').",
+        description="Distinct period column headers (e.g. ['FY26', 'Q3 FY27', 'TTM']); renderer always prepends the 'Metric' label column.",
     )
     rows: list[FinancialRow] = Field(
         default_factory=list,
@@ -445,9 +445,9 @@ class FundamentalsSpec(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    lead_summary: str = Field(
-        ...,
-        description="1-2 sentence opening summary kept together with the Section 02 header.",
+    lead_summary: Optional[str] = Field(
+        default=None,
+        description="Optional 1-2 sentence opening summary distinct from subsection 2.1 (leave null if exhibits/subsections lead directly).",
     )
     financial_table: Optional[FinancialTableSpec] = Field(
         default=None,

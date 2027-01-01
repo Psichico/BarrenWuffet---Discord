@@ -544,6 +544,17 @@
     gap: 8pt;
   }
 
+  .na-dash {
+    color: var(--muted);
+    font-family: var(--mono);
+    font-weight: 400;
+  }
+
+  .lead-in {
+    color: var(--ink);
+    font-weight: 700;
+  }
+
   .kpi-card {
     padding: 8.5pt 10pt;
     background: #FFFFFF;
@@ -554,15 +565,12 @@
   }
   .kpi-card.positive {
     border-top-color: var(--pos-fg);
-    background: var(--pos-bg);
   }
   .kpi-card.watch {
     border-top-color: var(--watch-border);
-    background: var(--watch-bg);
   }
   .kpi-card.negative {
     border-top-color: var(--neg-fg);
-    background: var(--neg-bg);
   }
 
   .kpi-label {
@@ -644,6 +652,8 @@
   .section-lead {
     break-inside: avoid;
     page-break-inside: avoid;
+    break-after: avoid;
+    page-break-after: avoid;
   }
 
   .section-header {
@@ -765,10 +775,16 @@
 
   .pillar-head {
     display: flex;
+    flex-direction: column-reverse;
+    align-items: flex-start;
+    gap: 4pt;
+    margin-bottom: 5pt;
+  }
+  .pillar-card.full-span .pillar-head {
+    flex-direction: row;
     justify-content: space-between;
     align-items: baseline;
-    gap: 6pt;
-    margin-bottom: 4pt;
+    gap: 8pt;
   }
 
   .pillar-title {
@@ -1023,6 +1039,7 @@
   /* Ownership Block */
   .ownership-card {
     margin-top: 10pt;
+    margin-bottom: 10pt;
     padding: 10pt 12pt;
     border: 0.75pt solid var(--border);
     border-radius: var(--radius);
@@ -1240,11 +1257,16 @@
     border-bottom: 1pt solid var(--border);
   }
   table.catalyst-table td {
-    padding: 5.5pt 7pt;
+    padding: 5pt 7pt;
     border-bottom: 0.6pt solid var(--border-soft);
     vertical-align: top;
-    line-height: 1.42;
+    line-height: 1.4;
     color: var(--body);
+  }
+  table.catalyst-table tr.catalyst-group-row td {
+    padding: 5pt 7pt 3.5pt;
+    background: var(--surface);
+    border-bottom: 0.8pt solid var(--border);
   }
 
   .window-badge {
@@ -1274,8 +1296,8 @@
 
   /* ================== CLOSING COLOPHON CARD ================== */
   .colophon-card {
-    margin-top: 12pt;
-    padding: 10pt 12pt;
+    margin-top: 10pt;
+    padding: 9pt 11pt;
     background: var(--surface);
     border: 0.75pt solid var(--border);
     border-top: 2.2pt solid var(--eyebrow);
@@ -1286,17 +1308,17 @@
 
   .colophon-head {
     font-family: var(--mono);
-    font-size: 7.8pt;
+    font-size: 7.6pt;
     font-weight: 700;
     letter-spacing: 0.08em;
     text-transform: uppercase;
     color: var(--eyebrow);
-    margin: 0 0 8pt;
+    margin: 0 0 6pt;
   }
 
   .colophon-block {
-    margin-bottom: 9pt;
-    padding-bottom: 8pt;
+    margin-bottom: 7pt;
+    padding-bottom: 6pt;
     border-bottom: 0.6pt solid var(--border-soft);
   }
   .colophon-block:last-child {
@@ -1353,8 +1375,9 @@
   }
 
   .disclaimer-text {
-    font-size: 7.9pt;
-    line-height: 1.46;
+    font-size: 7.8pt;
+    line-height: 1.44;
+    letter-spacing: normal;
     color: var(--muted);
     margin: 0;
   }
@@ -1479,7 +1502,7 @@
       {% endfor %}
     </div>
     <div class="cover-kpis-source">
-      Source: {{ brand_name }} data pipeline &middot; As of {{ date_display }}
+      Source: {{ brand_name }} data pipeline &middot; As of {{ date_title_display }}
     </div>
   </div>
   {% endif %}
@@ -1538,7 +1561,9 @@
       <div class="section-kicker">Section 02</div>
       <h2 class="section-title">Fundamental Analysis</h2>
     </div>
-    <p class="lead-para">{{ spec.fundamentals.lead_summary | prose }}</p>
+    {% if fundamentals_lead %}
+    <p class="lead-para">{{ fundamentals_lead | prose }}</p>
+    {% endif %}
   </div>
 
   {% set exhibit_num = namespace(n=0) %}
@@ -1556,6 +1581,7 @@
     <table class="data-table">
       <thead>
         <tr>
+          <th class="col-metric">Metric</th>
           {% for col in financial_table_columns %}
           <th>{{ col | typo }}</th>
           {% endfor %}
@@ -1566,7 +1592,7 @@
         <tr{% if row.highlight %} class="row-highlight"{% endif %}>
           <td>{{ row.metric | typo }}</td>
           {% for val in row.values %}
-          <td>{{ val | cell }}</td>
+          <td>{{ val | table_cell }}</td>
           {% endfor %}
         </tr>
         {% endfor %}
@@ -1635,7 +1661,7 @@
             <span class="watch-item-label">{{ wi.label | typo }}:</span>
             <span class="watch-item-val">{{ wi.value | cell }}</span>
             {% if wi.prior_value %}
-            <span class="watch-item-prior">({{ wi.prior_value | typo }})</span>
+            <span class="watch-item-prior">{{ wi.prior_value | prior }}</span>
             {% endif %}
           </div>
           {% if wi.note %}
@@ -1741,8 +1767,8 @@
       <div class="section-kicker">Section 03</div>
       <h2 class="section-title">Thesis Validation</h2>
     </div>
-    {% if spec.thesis_validation.lead_summary %}
-    <p class="lead-para">{{ spec.thesis_validation.lead_summary | prose }}</p>
+    {% if thesis_lead %}
+    <p class="lead-para">{{ thesis_lead | prose }}</p>
     {% endif %}
   </div>
 
@@ -1802,8 +1828,8 @@
       <div class="section-kicker">Section 04</div>
       <h2 class="section-title">Sector &amp; Macro View</h2>
     </div>
-    {% if spec.sector_macro.lead_summary %}
-    <p class="lead-para">{{ spec.sector_macro.lead_summary | prose }}</p>
+    {% if sector_lead %}
+    <p class="lead-para">{{ sector_lead | prose }}</p>
     {% else %}
     <div class="subsec-lead">
       <h3 class="subsec-h2"><span class="subsec-num">4.1</span>Sector Overview</h3>
@@ -1812,7 +1838,7 @@
     {% endif %}
   </div>
 
-  {% if spec.sector_macro.lead_summary %}
+  {% if sector_lead %}
   <div class="subsec-block">
     <div class="subsec-lead">
       <h3 class="subsec-h2"><span class="subsec-num">4.1</span>Sector Overview</h3>
@@ -1855,24 +1881,29 @@
     {% endif %}
   </div>
 
-  {% if spec.catalyst_watch.catalysts %}
+  {% if catalyst_groups %}
   <table class="catalyst-table">
     <thead>
       <tr>
-        <th style="width: 14%;">Window</th>
-        <th style="width: 24%;">Catalyst</th>
-        <th style="width: 34%;">What to Watch</th>
-        <th style="width: 28%;">Thesis Impact</th>
+        <th style="width: 26%;">Catalyst</th>
+        <th style="width: 42%;">What to Watch</th>
+        <th style="width: 32%;">Thesis Impact</th>
       </tr>
     </thead>
     <tbody>
-      {% for cat in spec.catalyst_watch.catalysts %}
+      {% for grp in catalyst_groups %}
+      <tr class="catalyst-group-row">
+        <td colspan="3">
+          <span class="window-badge {{ grp.horizon_group }}">{{ grp.window | typo }}</span>
+        </td>
+      </tr>
+      {% for cat in grp["items"] %}
       <tr>
-        <td><span class="window-badge {{ cat.horizon_group }}">{{ cat.window | typo }}</span></td>
         <td class="catalyst-name">{{ cat.catalyst | typo }}</td>
         <td>{{ cat.what_to_watch | prose }}</td>
         <td>{{ cat.thesis_impact | prose }}</td>
       </tr>
+      {% endfor %}
       {% endfor %}
     </tbody>
   </table>

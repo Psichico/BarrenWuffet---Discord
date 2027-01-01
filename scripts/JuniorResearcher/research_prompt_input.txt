@@ -17,7 +17,7 @@ Instructions:
 You MUST generate a comprehensive report that includes ALL 5 of the following sections. Do not skip any section. Use the exact section headers provided below:
 
  1. Fundamental Analysis
-- Analyze revenue growth, gross & net margin trends, free cash flow
+- Analyze revenue growth, gross, operating & net margin trends, GAAP diluted EPS, and free cash flow — explicitly report BOTH the latest full fiscal year (FY) and the latest reported quarter figures whenever present in the RAW DATA
 - Compare valuation metrics vs sector peers (P/E, EV/EBITDA, etc.)
 - Review insider ownership and recent insider trades
 
